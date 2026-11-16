@@ -1,0 +1,373 @@
+schema_version: 1
+ntc_templates_version: 9.3.0
+commands:
+  - id: checkpoint_hostname
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show hostname
+    category: device_identity
+    priority: 5
+    modes: [identity, full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: none}
+    verification: {documentation: verified, evidence: ["R81.20 Gaia Administration Guide"]}
+    execution: {timeout_seconds: 30, sensitivity: normal}
+  - id: checkpoint_clock
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show clock
+    category: time
+    priority: 10
+    modes: [identity, full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 30, sensitivity: normal}
+  - id: checkpoint_version
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show version all
+    category: device_identity
+    priority: 20
+    modes: [identity, full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser:
+      engine: ntc_textfsm
+      platform: checkpoint_gaia
+      template: checkpoint_gaia_show_version_all.textfsm
+      output_fields: [version, build, kernel, architecture]
+    verification:
+      documentation: verified
+      fixture_tested: true
+      supported_releases: [R81.20]
+      evidence: ["R81.20 Gaia Administration Guide; supplied MHO-140 fixture"]
+    execution: {timeout_seconds: 30, sensitivity: normal}
+  - id: checkpoint_asset
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show asset all
+    category: hardware_inventory
+    priority: 30
+    modes: [identity, full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser:
+      engine: atlas_custom
+      function: parse_checkpoint_asset_all
+      output_fields: [hardware_platform, model, serial_number, cpu_model, cpu_frequency_mhz, cpu_cores, cpu_hyperthreading, disk_model, disk_capacity_gb, memory_total_mb, memory_slots_mb]
+    verification:
+      documentation: verified
+      fixture_tested: true
+      supported_releases: [R81.20]
+      evidence: ["NTC 9.3.0 omits MHO CPU, memory and disk fields; supplied MHO-140 fixture uses Atlas parser"]
+    execution: {timeout_seconds: 30, sensitivity: normal}
+  - id: checkpoint_uptime
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show uptime
+    category: system_health
+    priority: 40
+    modes: [identity, full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: atlas_custom, function: parse_checkpoint_uptime, output_fields: [uptime_seconds]}
+    verification: {documentation: verified, supported_releases: [R81.20], evidence: ["R81.20 Gaia Administration Guide"]}
+    execution: {timeout_seconds: 30, sensitivity: normal}
+  - id: checkpoint_configuration
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show configuration
+    category: configuration
+    priority: 50
+    modes: [full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 120, sensitivity: sensitive}
+  - id: checkpoint_interfaces
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show interfaces all
+    category: interfaces
+    priority: 60
+    modes: [full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: ntc_textfsm, platform: checkpoint_gaia, template: checkpoint_gaia_show_interfaces_all.textfsm, output_fields: [interface, state, mac_address, type, link_state, mtu, instance, autoneg, speed, comment, ipv4_address, ipv6_address, ipv6_ll_address, ipv6_ll_mask]}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_memory
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show system memory status
+    category: memory
+    priority: 70
+    modes: [full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 30, sensitivity: normal}
+  - id: checkpoint_route
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show route all
+    category: routing
+    priority: 80
+    modes: [full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: none}
+    verification: {documentation: unverified, evidence: ["show route template is not asserted compatible with show route all"]}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_arp
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show arp dynamic all
+    category: arp
+    priority: 90
+    modes: [full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: ntc_textfsm, platform: checkpoint_gaia, template: checkpoint_gaia_show_arp_dynamic_all.textfsm, output_fields: [ip_address, mac_address]}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_disk_usage
+    profiles: [checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show system disk usage
+    category: storage
+    priority: 100
+    modes: [full_collection]
+    scopes: [orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 30, sensitivity: normal}
+  - id: checkpoint_raid
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show system disk sw-raid status
+    category: storage
+    priority: 110
+    modes: [full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 30, sensitivity: normal}
+  - id: checkpoint_backup
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show backup last-successful
+    category: backup_status
+    priority: 120
+    modes: [full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 30, sensitivity: normal}
+  - id: checkpoint_license
+    profiles: [checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show license status
+    category: licenses
+    priority: 130
+    modes: [full_collection]
+    scopes: [orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 30, sensitivity: normal}
+  - id: checkpoint_virtual_systems
+    profiles: [checkpoint-sms, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show virtual-system all
+    category: virtual_systems
+    priority: 140
+    modes: [full_collection]
+    scopes: [sms, security_group, security_group_member, gateway]
+    parser: {engine: ntc_textfsm, platform: checkpoint_gaia, template: checkpoint_gaia_show_virtual-system_all.textfsm, output_fields: [instance_id, instance_name]}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_ntp_servers
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show ntp servers
+    category: time
+    priority: 150
+    modes: [full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: ntc_textfsm, platform: checkpoint_gaia, template: checkpoint_gaia_show_ntp_servers.textfsm, output_fields: [ip_address, type, version]}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 30, sensitivity: normal}
+  - id: checkpoint_sysenv
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show sysenv all
+    category: environment
+    priority: 160
+    modes: [full_collection]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: none}
+    verification: {documentation: verified, evidence: ["R81.20 Gaia Hardware Health Monitoring"]}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_df
+    profiles: [checkpoint-sms]
+    shell: expert
+    command: df -h
+    category: storage
+    priority: 200
+    modes: [full_collection]
+    scopes: [sms]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_cpstat_cpu
+    profiles: [checkpoint-sms]
+    shell: expert
+    command: cpstat os -f multi_cpu
+    category: cpu
+    priority: 210
+    modes: [full_collection]
+    scopes: [sms]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_netstat
+    profiles: [checkpoint-sms]
+    shell: expert
+    command: netstat -ni
+    category: interfaces
+    priority: 205
+    modes: [full_collection]
+    scopes: [sms]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_cpinfo
+    profiles: [checkpoint-sms]
+    shell: expert
+    command: cpinfo -y all
+    category: management_services
+    priority: 207
+    modes: [full_collection]
+    scopes: [sms]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 120, sensitivity: sensitive}
+  - id: checkpoint_cpwd
+    profiles: [checkpoint-sms]
+    shell: expert
+    command: cpwd_admin list
+    category: process_status
+    priority: 220
+    modes: [full_collection]
+    scopes: [sms]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_cplic
+    profiles: [checkpoint-sms]
+    shell: expert
+    command: cplic print
+    category: licenses
+    priority: 230
+    modes: [full_collection]
+    scopes: [sms]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_api_status
+    profiles: [checkpoint-sms]
+    shell: expert
+    command: api status
+    category: management_services
+    priority: 240
+    modes: [full_collection]
+    scopes: [sms]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_cpstat_mg
+    profiles: [checkpoint-sms]
+    shell: expert
+    command: cpstat mg
+    category: management_services
+    priority: 250
+    modes: [full_collection]
+    scopes: [sms]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_messages
+    profiles: [checkpoint-sms]
+    shell: expert
+    command: tail -3000 /var/log/messages
+    category: logs
+    priority: 260
+    modes: [full_collection]
+    scopes: [sms]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 120, sensitivity: sensitive}
+  - id: checkpoint_dmesg
+    profiles: [checkpoint-sms]
+    shell: expert
+    command: dmesg
+    category: logs
+    priority: 255
+    modes: [full_collection]
+    scopes: [sms]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 120, sensitivity: sensitive}
+  - id: checkpoint_syslog_dmesg
+    profiles: [checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    shell: gaia_clish
+    command: show syslog dmesg
+    category: logs
+    priority: 270
+    modes: [full_collection]
+    scopes: [orchestrator, security_group, security_group_member, gateway]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 120, sensitivity: sensitive}
+  - id: checkpoint_asg_stat
+    profiles: [checkpoint-security-group]
+    shell: expert
+    command: asg stat
+    category: maestro
+    priority: 300
+    modes: [full_collection]
+    scopes: [security_group]
+    parser: {engine: none}
+    verification: {documentation: verified, supported_releases: [R81.20], evidence: ["R81.20 Maestro Administration Guide"]}
+    execution: {timeout_seconds: 120, sensitivity: diagnostic}
+  - id: checkpoint_asg_monitor
+    profiles: [checkpoint-security-group]
+    shell: expert
+    command: asg monitor
+    category: maestro
+    priority: 310
+    modes: [full_collection]
+    scopes: [security_group]
+    enabled: false
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 120, sensitivity: diagnostic}
+  - id: checkpoint_show_maestro
+    profiles: [checkpoint-orchestrator]
+    shell: gaia_clish
+    command: show maestro
+    category: maestro
+    priority: 320
+    modes: [full_collection]
+    scopes: [orchestrator]
+    enabled: false
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: diagnostic}
+  - id: checkpoint_orch_stat
+    profiles: [checkpoint-orchestrator]
+    shell: expert
+    command: orch_stat -t
+    category: maestro
+    priority: 330
+    modes: [full_collection]
+    scopes: [orchestrator]
+    enabled: false
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 120, sensitivity: diagnostic}

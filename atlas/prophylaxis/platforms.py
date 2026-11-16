@@ -37,6 +37,10 @@ class AnsiblePlatformProfile:
 
 
 CPU_AND_FACTS = frozenset({CollectorId.CPU_USAGE, CollectorId.DEVICE_FACTS})
+CHECKPOINT_COLLECTORS = frozenset({
+    CollectorId.DEVICE_FACTS,
+    CollectorId.CHECKPOINT_RAW,
+})
 FORTIOS_COLLECTORS = frozenset({
     CollectorId.CPU_USAGE,
     CollectorId.DEVICE_FACTS,
@@ -291,7 +295,7 @@ ANSIBLE_PLATFORMS = {
         authentication="ssh",
         collection="atlas.builtin",
         module_family="atlas_gaia_clish",
-        supported_collectors=FACTS_ONLY,
+        supported_collectors=CHECKPOINT_COLLECTORS,
     ),
     "aruba-aos-cx": AnsiblePlatformProfile(
         slug="aruba-aos-cx",

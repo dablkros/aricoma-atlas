@@ -144,6 +144,8 @@ class CiscoRawCommandResult(BaseModel):
     parser_version: str | None = Field(default=None, max_length=32)
     structured_data: list[dict[str, Any]] | None = None
     normalized_data: dict[str, Any] | None = None
+    shell_context: str | None = Field(default=None, max_length=32)
+    execution_scope: str | None = Field(default=None, max_length=32)
 
     @model_validator(mode="after")
     def validate_payload(self):
@@ -191,6 +193,7 @@ class CiscoRawDeviceIdentity(BaseModel):
     tenant: CiscoRawScope
     site: CiscoRawScope
     credential_profile: str | None = Field(default=None, max_length=255)
+    collection_profile: str | None = Field(default=None, max_length=128)
 
 
 class CiscoRawConnection(BaseModel):

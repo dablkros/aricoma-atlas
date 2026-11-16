@@ -2716,17 +2716,31 @@ function renderReportCommands() {
     const overview = document.createElement("dl");
     overview.className = "result-summary report-device-overview";
     const device = report.device || {};
-    const versionResult = (report.outputs || []).find((item) => item.command_id === "device_version");
+    const versionResult = (report.outputs || []).find((item) =>
+      ["device_version", "checkpoint_version"].includes(item.command_id));
     const versionFacts = versionResult?.structured_data?.[0] || {};
-    const inventoryResult = (report.outputs || []).find((item) => item.command_id === "hardware_inventory");
+    const versionNormalized = versionResult?.normalized_data || {};
+    const inventoryResult = (report.outputs || []).find((item) =>
+      ["hardware_inventory", "checkpoint_asset"].includes(item.command_id));
     const inventoryFacts = inventoryResult?.normalized_data?.items?.find((item) => item.serial_number)
-      || inventoryResult?.normalized_data?.items?.[0] || {};
+      || inventoryResult?.normalized_data?.items?.[0]
+      || inventoryResult?.normalized_data || {};
+    const collectedOutputs = report.outputs || [];
+    const parserEligible = collectedOutputs.filter((item) =>
+      item.parsing_status && item.parsing_status !== "skipped");
+    const parsedOutputs = parserEligible.filter((item) => item.parsing_status === "success");
+    const parserCoverage = parserEligible.length
+      ? `${parsedOutputs.length}/${parserEligible.length} parsed`
+      : "No verified parsers requested";
     for (const [label, value] of [
       ["Hostname", device.hostname], ["Management IP", device.management_ip],
       ["Platform", device.platform], ["Model", device.device_type],
-      ["Software version", versionFacts.version || versionFacts.software_version || versionFacts.sw_version],
+      ["Collection profile", device.collection_profile],
+      ["Software version", versionNormalized.os_version || versionFacts.version || versionFacts.software_version || versionFacts.sw_version],
+      ["Build", versionNormalized.os_build || versionFacts.build],
       ["Serial number", versionFacts.serial || inventoryFacts.serial_number],
       ["Uptime", versionFacts.uptime],
+      ["Parser coverage", parserCoverage],
       ["Collection", report.collection?.status], ["Transport", report.connection?.transport],
     ]) {
       const item = document.createElement("div");

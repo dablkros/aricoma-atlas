@@ -72,7 +72,10 @@ def validate_admin_secret(secret, authentication="ssh"):
     if authentication != "ssh" or any(
         not isinstance(secret.get(key), str) or not secret[key].strip()
         for key in ("username", "password")
-    ) or ("enable_password" in secret and not isinstance(secret["enable_password"], str)):
+    ) or any(
+        key in secret and not isinstance(secret[key], str)
+        for key in ("enable_password", "expert_password")
+    ):
         raise DeviceValidationError(
             "Invalid admin credential schema",
             code="invalid_credential_schema",
@@ -80,7 +83,7 @@ def validate_admin_secret(secret, authentication="ssh"):
         )
     return {
         key: secret[key]
-        for key in ("username", "password", "enable_password")
+        for key in ("username", "password", "enable_password", "expert_password")
         if key in secret
     }
 

@@ -22,6 +22,7 @@ from atlas.prophylaxis.errors import (
 from atlas.prophylaxis.models import CheckId, CollectorId, RawCollectorResult
 from atlas.prophylaxis.platforms import AnsiblePlatformProfile
 from atlas.prophylaxis.cisco_raw import cisco_raw_commands
+from atlas.prophylaxis.checkpoint_raw import checkpoint_raw_commands
 from atlas.prophylaxis.fortios_raw import (
     FORTIOS_FULL_COMMANDS,
     FORTIOS_IDENTITY_COMMANDS,
@@ -318,6 +319,7 @@ class AnsibleBackend:
             "ATLAS_DEVICE_USERNAME": credentials["username"],
             "ATLAS_DEVICE_PASSWORD": credentials["password"],
             "ATLAS_DEVICE_ENABLE_PASSWORD": credentials.get("enable_password", ""),
+            "ATLAS_DEVICE_EXPERT_PASSWORD": credentials.get("expert_password", ""),
         }
 
     def execute(
@@ -332,6 +334,7 @@ class AnsibleBackend:
         telnet_fallback_port: int | None = None,
         device_model: str | None = None,
         raw_mode: str | None = None,
+        collection_profile: str | None = None,
     ) -> RawCollectorResult:
         if collector_id is None:
             collector_id = (
@@ -345,7 +348,7 @@ class AnsibleBackend:
         ):
             raise AnsibleExecutionError()
         if (
-            collector_id == CollectorId.FORTIOS_RAW
+            collector_id in {CollectorId.FORTIOS_RAW, CollectorId.CHECKPOINT_RAW}
             and raw_mode not in {"identity", "full_collection"}
         ):
             raise AnsibleExecutionError()
@@ -456,6 +459,12 @@ class AnsibleBackend:
                             "atlas_cisco_raw_commands": list(
                                 cisco_raw_commands(profile.slug, raw_mode or "identity")
                             ) if collector_id == CollectorId.CISCO_RAW else [],
+                            "atlas_checkpoint_raw_commands": list(
+                                checkpoint_raw_commands(
+                                    collection_profile or "", raw_mode or "identity"
+                                )
+                            ) if collector_id == CollectorId.CHECKPOINT_RAW else [],
+                            "atlas_checkpoint_collection_profile": collection_profile or "",
                             "atlas_fortios_raw_commands": list(
                                 FORTIOS_FULL_COMMANDS
                                 if raw_mode == "full_collection"
@@ -474,7 +483,11 @@ class AnsibleBackend:
                         rotate_artifacts=0,
                         timeout=(
                             max(self.job_timeout, 900)
-                            if collector_id in {CollectorId.CISCO_RAW, CollectorId.FORTIOS_RAW}
+                            if collector_id in {
+                                CollectorId.CISCO_RAW,
+                                CollectorId.FORTIOS_RAW,
+                                CollectorId.CHECKPOINT_RAW,
+                            }
                             else self.job_timeout
                         ),
                     )

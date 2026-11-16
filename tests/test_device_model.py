@@ -264,6 +264,56 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(second["created"], 0)
         self.assertEqual(second["drift"], 0)
 
+    def test_atlas_collection_profile_baseline_is_generic_and_idempotent(self):
+        client = MemoryNetBox()
+        choice_sets, fields = provision_baseline.load_baseline()
+        desired_choice_set = next(
+            item for item in choice_sets
+            if item["name"] == "Atlas collection profiles"
+        )
+        desired_field = next(
+            item for item in fields
+            if item["name"] == "atlas_collection_profile"
+        )
+        self.assertEqual("auto", desired_field["default"])
+        self.assertEqual("Atlas collection profiles", desired_field["choice_set"])
+        self.assertEqual(
+            {
+                "auto", "checkpoint-sms", "checkpoint-orchestrator",
+                "checkpoint-security-group", "checkpoint-security-group-member",
+                "checkpoint-gateway",
+            },
+            {value for value, _label in desired_choice_set["extra_choices"]},
+        )
+        with redirect_stdout(io.StringIO()):
+            first_choices = provision_baseline.provision_choice_sets(
+                client, [desired_choice_set], True,
+            )
+            second_choices = provision_baseline.provision_choice_sets(
+                client, [desired_choice_set], True,
+            )
+            first_field = provision_baseline.provision_custom_fields(
+                client, [desired_field], first_choices["objects"], True,
+            )
+            # NetBox serializes a custom-field choice_set as an object; the
+            # in-memory transport otherwise preserves only the POST integer.
+            stored_field = next(
+                item for item in client.tables["/api/extras/custom-fields/"]
+                if item["name"] == "atlas_collection_profile"
+            )
+            stored_field["choice_set"] = {
+                "id": first_choices["objects"]["Atlas collection profiles"]["id"],
+                "name": "Atlas collection profiles",
+            }
+            second_field = provision_baseline.provision_custom_fields(
+                client, [desired_field], second_choices["objects"], True,
+            )
+        self.assertEqual(1, first_choices["created"])
+        self.assertEqual(0, second_choices["created"])
+        self.assertEqual(1, first_field["created"])
+        self.assertEqual(0, second_field["created"])
+        self.assertEqual(0, second_field["drift"])
+
     def test_clean_install_uses_only_vendor_neutral_monitoring_field(self):
         _choice_sets, fields = provision_baseline.load_baseline()
         names = {field["name"] for field in fields}
@@ -869,6 +919,14 @@ class CredentialTests(unittest.TestCase):
         client.kv_read.return_value["enable_password"] = "fixture-enable"
         self.assertEqual(resolve_oxidized_device(device(), client, "fixture-token").credentials["enable_password"], "fixture-enable")
 
+    def test_admin_secret_accepts_optional_expert_password_without_repr(self):
+        secret = {
+            "username": "fixture-user", "password": "fixture-password",
+            "expert_password": "fixture-expert",
+        }
+        validated = validate_admin_secret(secret)
+        self.assertEqual("fixture-expert", validated["expert_password"])
+
     def test_missing_and_denied_secrets_are_distinct_and_redacted(self):
         for error, message in [(OpenBaoNotFound("sensitive-body"), "Credential profile not found"),
                                (OpenBaoError("sensitive-body"), "Unable to read credential profile")]:
@@ -881,7 +939,8 @@ class CredentialTests(unittest.TestCase):
 
     def test_invalid_admin_schema_is_redacted(self):
         for secret in (None, {}, {"username": "fixture-user"}, {"username": "u", "password": ""},
-                       {"username": "u", "password": "sensitive-body", "enable_password": 42}):
+                       {"username": "u", "password": "sensitive-body", "enable_password": 42},
+                       {"username": "u", "password": "sensitive-body", "expert_password": 42}):
             with self.subTest(secret=secret), self.assertRaisesRegex(DeviceValidationError, "Invalid admin credential schema"):
                 validate_admin_secret(secret)
 

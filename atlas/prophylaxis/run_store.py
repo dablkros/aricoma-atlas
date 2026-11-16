@@ -194,16 +194,20 @@ class FileRunStore:
             os.chmod(sites, 0o700)
             for (tenant_slug, site_slug, tenant_name, site_name), devices in sorted(grouped.items()):
                 name = site_artifact_name(tenant_slug, site_slug, started_at)
-                contains_fortios = any(
+                contains_non_cisco = any(
                     isinstance(device.get("device"), dict)
-                    and device["device"].get("platform") == "fortios"
+                    and device["device"].get("platform") not in {
+                        "cisco-ios", "cisco-ios-xe", "cisco-nxos", "cisco-asa",
+                        "cisco-cbs", "cisco-cbs250-350", "cisco-catalyst-1200",
+                        "cisco-catalyst-1300",
+                    }
                     for device in devices
                 )
                 payload = {
                     "schema_version": RAW_SCHEMA_VERSION,
                     "document_type": (
                         "atlas_network_site_collection"
-                        if contains_fortios
+                        if contains_non_cisco
                         else "atlas_cisco_site_collection"
                     ),
                     "run_id": str(run_id),

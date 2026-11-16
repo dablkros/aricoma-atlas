@@ -7,3 +7,15 @@ choice_sets:
       - ["full_collection", "Full collection"]
     choice_colors: {}
     order_alphabetically: false
+  - name: "Atlas collection profiles"
+    description: "Explicit Atlas device collection workflow"
+    base_choices: null
+    extra_choices:
+      - ["auto", "Automatic (safe role mapping only)"]
+      - ["checkpoint-sms", "Check Point Security Management Server"]
+      - ["checkpoint-orchestrator", "Check Point Maestro Orchestrator"]
+      - ["checkpoint-security-group", "Check Point Security Group"]
+      - ["checkpoint-security-group-member", "Check Point Security Group Member"]
+      - ["checkpoint-gateway", "Check Point Security Gateway"]
+    choice_colors: {}
+    order_alphabetically: false

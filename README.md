@@ -11,6 +11,8 @@ Aktuálna beta baseline nasadzuje a pripravuje:
 - **Atlas FastAPI backend 0.5.0-beta** zostavený a spustený v samostatnom kontajneri,
 - plánovaný a potvrdený [Ansible monitoring provisioning](docs/monitoring-provisioning.md)
   pre FortiOS, Cisco IOS/IOS-XE, Cisco CBS a Aruba AOS-CX/AOS-Switch,
+- profilové Check Point Gaia zbieranie cez Clish/Expert, opísané v
+  [Check Point collection](docs/prophylaxis/checkpoint-collection.md),
 - bezpečný počiatočný stav Oxidized **WAITING_FOR_INVENTORY**,
 - spoločný **Nginx HTTPS proxy** s certifikátmi internej CA,
 - Nginx Basic Auth pre celý Oxidized web/API,

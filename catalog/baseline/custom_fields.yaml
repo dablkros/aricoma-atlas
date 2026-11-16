@@ -1,4 +1,29 @@
 custom_fields:
+  - name: "atlas_collection_profile"
+    object_types:
+      - "dcim.device"
+    type: "select"
+    label: "Atlas Collection Profile"
+    group_name: "Atlas"
+    description: "Explicit command and diagnostic workflow; auto resolves only unambiguous platform and role mappings"
+    required: false
+    unique: false
+    search_weight: 1000
+    filter_logic: "exact"
+    ui_visible: "always"
+    ui_editable: "yes"
+    is_cloneable: false
+    nulls_first: true
+    default: "auto"
+    weight: 90
+    validation_minimum: null
+    validation_maximum: null
+    validation_regex: ""
+    validation_schema: null
+    related_object_filter: null
+    choice_set: "Atlas collection profiles"
+    comments: ""
+
   - name: "monitoring_enabled"
     object_types:
       - "dcim.device"

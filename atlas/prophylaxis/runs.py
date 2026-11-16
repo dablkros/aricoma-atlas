@@ -48,6 +48,15 @@ from atlas.prophylaxis.cisco_raw import (
     site_artifact_name,
 )
 from atlas.prophylaxis.cisco_logs import enrich_cisco_log_results
+from atlas.prophylaxis.checkpoint_raw import (
+    CHECKPOINT_RAW_PLATFORMS,
+    checkpoint_raw_commands,
+    parse_checkpoint_command_output,
+)
+from atlas.prophylaxis.checkpoint_registry import (
+    CheckPointProfileError,
+    resolve_checkpoint_collection_profile,
+)
 from atlas.prophylaxis.fortios_raw import (
     FORTIOS_FULL_COMMANDS,
     FORTIOS_IDENTITY_COMMANDS,
@@ -512,7 +521,9 @@ class DeviceFactsRunService:
         selected = selected_check_values(fields.get("profylaxia_checks"))
         platform_data = device.get("platform")
         platform = platform_data.get("slug") if isinstance(platform_data, dict) else None
-        if platform not in CISCO_RAW_PLATFORMS | FORTIOS_RAW_PLATFORMS:
+        if platform not in (
+            CISCO_RAW_PLATFORMS | FORTIOS_RAW_PLATFORMS | CHECKPOINT_RAW_PLATFORMS
+        ):
             return None
         if CheckId.FULL_COLLECTION.value in selected:
             return CheckId.FULL_COLLECTION.value
@@ -521,7 +532,7 @@ class DeviceFactsRunService:
         return None
 
     @staticmethod
-    def _raw_identity(device: dict, target=None) -> dict:
+    def _raw_identity(device: dict, target=None, collection_profile=None) -> dict:
         device_type = device.get("device_type")
         device_type = device_type if isinstance(device_type, dict) else {}
         manufacturer = device_type.get("manufacturer")
@@ -554,6 +565,7 @@ class DeviceFactsRunService:
                 target.credential_profile if target is not None
                 else fields.get("credential_profile")
             ),
+            "collection_profile": collection_profile,
         }
 
     def _append_raw_device_report(self, report: dict) -> None:
@@ -573,13 +585,37 @@ class DeviceFactsRunService:
         started_at = utc_now()
         device_id, name, management_ip, platform = self._identity(device)
         fortios = platform in FORTIOS_RAW_PLATFORMS
-        collector_id = CollectorId.FORTIOS_RAW if fortios else CollectorId.CISCO_RAW
-        commands = (
+        checkpoint = platform in CHECKPOINT_RAW_PLATFORMS
+        collection_profile = None
+        if checkpoint:
+            try:
+                collection_profile = resolve_checkpoint_collection_profile(device)
+            except CheckPointProfileError as exc:
+                return (self._check_error(
+                    device_id, name, management_ip, platform, mode, "skipped", exc.code,
+                ),)
+        collector_id = (
+            CollectorId.FORTIOS_RAW if fortios else
+            CollectorId.CHECKPOINT_RAW if checkpoint else CollectorId.CISCO_RAW
+        )
+        command_specs = (
             FORTIOS_FULL_COMMANDS
             if mode == CheckId.FULL_COLLECTION.value
             else FORTIOS_IDENTITY_COMMANDS
-        ) if fortios else cisco_raw_commands(platform, mode)
-        identity = self._raw_identity(device)
+        ) if fortios else (
+            checkpoint_raw_commands(collection_profile or "", mode)
+            if checkpoint else cisco_raw_commands(platform, mode)
+        )
+        if checkpoint and not command_specs:
+            return (self._check_error(
+                device_id, name, management_ip, platform, mode, "skipped",
+                "unsupported_profile",
+            ),)
+        commands = tuple(
+            item["command"] if isinstance(item, dict) else item
+            for item in command_specs
+        )
+        identity = self._raw_identity(device, collection_profile=collection_profile)
         report = {
             "schema_version": CISCO_RAW_SCHEMA_VERSION,
             "run_id": str(self._active_run_id),
@@ -604,7 +640,9 @@ class DeviceFactsRunService:
         }
         try:
             target = device_target(device)
-            identity = self._raw_identity(device, target)
+            identity = self._raw_identity(
+                device, target, collection_profile=collection_profile,
+            )
             report["device"] = identity
             device_id, name, management_ip, platform = (
                 target.id, target.name, target.host, target.platform,
@@ -654,6 +692,7 @@ class DeviceFactsRunService:
                 telnet_fallback_port=telnet_fallback_port,
                 device_model=target.model,
                 raw_mode=mode,
+                collection_profile=collection_profile,
             )
             if raw.status != "ok" or not isinstance(raw.data, dict):
                 raise ProphylaxisExecutionError()
@@ -683,7 +722,7 @@ class DeviceFactsRunService:
 
             command_results = []
             candidates_by_command = {
-                candidate.get("command"): candidate
+                (candidate.get("command"), candidate.get("shell")): candidate
                 for candidate in raw_commands
                 if isinstance(candidate, dict)
                 and isinstance(candidate.get("command"), str)
@@ -692,8 +731,12 @@ class DeviceFactsRunService:
                     or is_allowed_fortios_result_command(candidate.get("command"))
                 )
             }
-            for command in commands:
-                candidate = candidates_by_command.get(command, {})
+            for index, command in enumerate(commands):
+                spec = command_specs[index]
+                shell = spec.get("shell") if isinstance(spec, dict) else None
+                candidate = candidates_by_command.get((command, shell), {})
+                if not candidate:
+                    candidate = candidates_by_command.get((command, None), {})
                 if not candidate:
                     candidate = {
                         "command": command,
@@ -707,9 +750,13 @@ class DeviceFactsRunService:
                     max_output_bytes=self.raw_command_max_bytes,
                     platform=target.platform,
                 )
-                command_results.append(parse_command_output(
-                    classified, platform=target.platform,
-                ))
+                if checkpoint:
+                    parsed = parse_checkpoint_command_output(
+                        classified, profile=collection_profile or "", shell=shell or "gaia_clish",
+                    )
+                else:
+                    parsed = parse_command_output(classified, platform=target.platform)
+                command_results.append(parsed)
             if fortios:
                 base_commands = set(commands)
                 for candidate in raw_commands:
@@ -794,9 +841,9 @@ class DeviceFactsRunService:
                 outcome=outcome,
                 reason_code=("command_errors_present" if real_failures else None),
                 summary=(
-                    f"{'FortiOS' if fortios else 'Cisco'} raw collection completed with command-level errors"
+                    f"{'FortiOS' if fortios else 'Check Point' if checkpoint else 'Cisco'} raw collection completed with command-level errors"
                     if real_failures
-                    else f"{'FortiOS' if fortios else 'Cisco'} raw collection completed"
+                    else f"{'FortiOS' if fortios else 'Check Point' if checkpoint else 'Cisco'} raw collection completed"
                 ),
                 metrics={
                     "mode": mode,

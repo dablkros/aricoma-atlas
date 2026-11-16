@@ -1,6 +1,8 @@
 ---
 atlas_transport_files:
   ssh:
+    checkpoint_raw:
+      checkpoint-gaia: raw/checkpoint.yml
     cisco_raw:
       cisco-ios: raw/cisco.yml
       cisco-ios-xe: raw/cisco.yml
