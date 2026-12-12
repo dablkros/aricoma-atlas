@@ -7,7 +7,7 @@ import socket
 import subprocess
 import time
 
-from checkpoint import Profile, challenge, discover, process, hostname
+from checkpoint import CheckpointError, Profile, challenge, discover, process, hostname
 
 root = Path("/lease")
 
@@ -97,8 +97,19 @@ async def run():
     if json.loads(Path("/etc/atlas/snx-linux.json").read_text()) != {"os_name": "Linux"}:
         raise ValueError()
     Path("/run/snx").mkdir()
-    protect(config, targets)
-    methods = await discover(profile)
+    try:
+        protect(config, targets)
+    except (OSError, subprocess.SubprocessError):
+        (root / "filter_failed").touch()
+        raise
+    try:
+        methods = await discover(profile)
+    except CheckpointError as exc:
+        # Fixed markers only. Engine output may contain sensitive information.
+        code = str(exc)
+        marker = code if code in {"discovery_timeout", "engine_unavailable"} else "discovery_failed"
+        (root / marker).touch()
+        raise
     if config["discovery"]:
         (root / "methods").write_text(json.dumps({"methods": methods}))
         (root / "filtered").touch()

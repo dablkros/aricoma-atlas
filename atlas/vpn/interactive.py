@@ -417,6 +417,30 @@ async def view(ws: WebSocket, run: str):
                 await ws.close()
 
 
+DISCOVERY_ERRORS = {
+    "dns_failed": "The Atlas host could not resolve the gateway IPv4 address. Check the VPN FQDN and DNS.",
+    "gateway_denied": "The gateway must resolve only to public unicast IPv4 addresses.",
+    "image_missing": "The Check Point worker image is missing. Run atlasctl deploy.",
+    "launch_failed": "Docker could not start the Check Point worker. Check the Runtime Manager journal.",
+    "worker_exited": "The Check Point worker stopped before returning a result.",
+    "worker_failed": "The Check Point worker failed during initialization.",
+    "filter_failed": "The worker could not install its network isolation rules. Check nftables and NET_ADMIN.",
+    "engine_unavailable": "The worker could not start snx-rs.",
+    "discovery_failed": "snx-rs could not retrieve gateway information. Check the VPN FQDN, port and TLS trust.",
+    "discovery_timeout": "The Check Point gateway did not respond in time.",
+    "no_saml": "The gateway returned no supported SAML login methods.",
+    "runtime_unavailable": "The Check Point service did not return a valid response. Check its systemd journal.",
+    "runtime_timeout": "The Check Point service timed out. Check for an active session.",
+}
+
+
+def discovery_failure(code):
+    if not isinstance(code, str) or code not in DISCOVERY_ERRORS:
+        code = "runtime_unavailable"
+    status = 409 if code == "no_saml" else 503
+    raise AtlasError(status, "checkpoint_" + code, DISCOVERY_ERRORS[code])
+
+
 @router.post("/checkpoint/discover")
 def approved_method(request: Request, profile: str, tenant: int, gateway: str, port: int = 443):
     """Discover SAML methods before the customer profile is saved."""
@@ -436,12 +460,23 @@ def approved_method(request: Request, profile: str, tenant: int, gateway: str, p
             control.sendall((json.dumps(dict(profile=profile, tenant=tenant, gateway=gateway,
                 admin=user[0], port=port, discover=True)) + "\n").encode())
             result = json.loads(control.makefile("rb").readline(16384))
-            methods = result.get("methods", [])
-            if methods and len(methods) <= 64 and all(re.fullmatch(r"vpn_[a-zA-Z0-9_-]{1,120}", value) for value in methods):
-                return {"methods": methods}
+    except TimeoutError:
+        discovery_failure("runtime_timeout")
     except (OSError, ValueError, TypeError):
-        pass
-    raise AtlasError(409, "checkpoint_method_unavailable", "No approved method available")
+        discovery_failure("runtime_unavailable")
+    if not isinstance(result, dict):
+        discovery_failure("runtime_unavailable")
+    if "error" in result:
+        discovery_failure(result["error"])
+    methods = result.get("methods")
+    if not isinstance(methods, list) or len(methods) > 64 or not all(
+        isinstance(value, str) and re.fullmatch(r"vpn_[a-zA-Z0-9_-]{1,120}", value)
+        for value in methods
+    ):
+        discovery_failure("runtime_unavailable")
+    if not methods:
+        discovery_failure("no_saml")
+    return {"methods": methods}
 
 
 @router.get("/checkpoint/enabled")

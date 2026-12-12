@@ -56,6 +56,22 @@ updated before testing. The PATCH connection API accepts `checkpoint_login`
 and `checkpoint_auth_hosts`. Microsoft passwords and tokens are never stored
 in the profile or sent to OpenBao.
 
+## Troubleshoot discovery
+
+Check the installed release and status of the socket and the most recent lease.
+
+```bash
+sudo -u atlas git -C /opt/aricoma-atlas rev-parse --short HEAD
+sudo atlasctl vpn checkpoint-status
+sudo journalctl -u 'atlas-checkpoint@*.service' --since '10 minutes ago' --no-pager -n 40
+```
+
+The UI distinguishes gateway DNS failures, rejected addresses, worker setup,
+network isolation errors, engine failures, timeouts and empty SAML results.
+The manager logs fixed failure codes or exception types. Keep raw engine output
+and authentication URLs out of support reports. A running socket only confirms
+that systemd accepts requests. Each individual session can still fail.
+
 ## Host API and ownership
 
 The Runtime Manager retains the existing lease protocol over

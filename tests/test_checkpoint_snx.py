@@ -27,8 +27,11 @@ class Adapter(unittest.IsolatedAsyncioTestCase):
         spawn.return_value = self.child
         self.child.stdout.readline.side_effect = [
             b" [Test]: vpn_test (identity_provider)\n",
-            b"[Other]: vpn_other (password)\n", b""]
-        self.assertEqual(await snx.discover(self.profile), ["vpn_test"])
+            b"[Other]: vpn_other (password)\n",
+            b"  [Multi]: vpn_multi (certificate, identity_provider)\n",
+            b"[]: vpn_test (identity_provider)\n",
+            b"[Other]: vpn_false (not_identity_provider)\n", b""]
+        self.assertEqual(await snx.discover(self.profile), ["vpn_multi", "vpn_test"])
 
     async def test_challenge(self):
         url = "https://id.example.org/start"

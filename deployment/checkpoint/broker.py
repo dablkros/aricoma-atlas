@@ -43,6 +43,47 @@ def mark_failed(folder):
         pass
 
 
+def report(stage, exc):
+    # Never log exception messages, request bodies, Docker responses or engine output.
+    status = getattr(exc, "status_code", None)
+    suffix = f" status={status}" if type(status) is int else ""
+    print(f"checkpoint stage={stage} type={type(exc).__name__}{suffix}", file=sys.stderr, flush=True)
+
+
+def discovery_error(conn, code):
+    print(f"checkpoint discovery={code}", file=sys.stderr, flush=True)
+    conn.sendall((json.dumps({"error": code}) + "\n").encode())
+
+
+def discover_methods(conn, folder, key):
+    deadline = time.monotonic() + 28
+    next_check = 0
+    while time.monotonic() < deadline:
+        if (folder / "filtered").exists():
+            fd = os.open(folder / "methods", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with open(fd, "rb") as methods:
+                data = methods.read(16385)
+            if len(data) > 16384:
+                return discovery_error(conn, "worker_failed")
+            conn.sendall(data + b"\n")
+            return
+        if (folder / "failed").exists():
+            for marker in ("filter_failed", "discovery_timeout", "engine_unavailable", "discovery_failed"):
+                if (folder / marker).exists():
+                    return discovery_error(conn, marker)
+            return discovery_error(conn, "worker_failed")
+        if time.monotonic() >= next_check:
+            next_check = time.monotonic() + 1
+            if not runtime().alive(key):
+                # The discovery worker exits immediately after writing the result.
+                if (folder / "filtered").exists() or (folder / "failed").exists():
+                    continue
+                return discovery_error(conn, "worker_exited")
+        if select.select([conn], [], [], .2)[0]:
+            return
+    discovery_error(conn, "discovery_timeout")
+
+
 def lease(conn):
     conn.settimeout(5)
     with conn.makefile("rb", buffering=0) as stream:
@@ -52,8 +93,13 @@ def lease(conn):
     request = json.loads(line)
     from request import Request
     validated = Request.parse(request)
-    profile = load_profile(validated)
     discovery, testing = validated.discover, validated.testing
+    try:
+        profile = load_profile(validated)
+    except (socket.gaierror, ValueError) as exc:
+        if not discovery:
+            raise
+        return discovery_error(conn, "dns_failed" if isinstance(exc, socket.gaierror) else "gateway_denied")
     targets = list(validated.targets)
     key = secrets.token_hex(16)
     folder = ROOT / key
@@ -70,23 +116,19 @@ def lease(conn):
         (folder / "policy").chmod(0o600)
         (folder / "browser/hosts").write_text(json.dumps(profile["hosts"]))
         (folder / "browser/hosts").chmod(0o644)
-        worker = launch("worker", key, folder, "bridge", "0:0")
+        try:
+            worker = launch("worker", key, folder, "bridge", "0:0")
+        except Exception as exc:
+            if not discovery:
+                raise
+            report("launch", exc)
+            from docker.errors import ImageNotFound
+            return discovery_error(conn, "image_missing" if isinstance(exc, ImageNotFound) else "launch_failed")
         if not re.fullmatch("[a-f0-9]{64}", worker):
             return
         network = "container:" + worker
         if discovery:
-            for _ in range(140):
-                if (folder / "filtered").exists():
-                    fd = os.open(folder / "methods", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                    with open(fd, "rb") as methods:
-                        data = methods.read(16385)
-                    if len(data) <= 16384:
-                        conn.sendall(data + b"\n")
-                    break
-                if (folder / "failed").exists():
-                    break
-                time.sleep(.2)
-            return
+            return discover_methods(conn, folder, key)
         conn.sendall((key + "\n").encode())
         state = "initial"
         deadline = time.monotonic() + 60
@@ -151,17 +193,35 @@ def lease(conn):
                 pass
 
 
-if __name__ == "__main__":
+def main():
     with open("/run/atlas-checkpoint/broker.lock", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             # A running lease owns all its resources. Reconciliation must defer.
             raise SystemExit(0)
-        cleanup()
+        try:
+            cleanup()
+        except Exception as exc:
+            report("reconcile", exc)
+            return 1
         import shutil
         for stale in ROOT.iterdir():
             if re.fullmatch("[0-9a-f]{32}", stale.name) and stale.is_dir() and not stale.is_symlink():
                 shutil.rmtree(stale)
         if sys.argv[1:] != ["cleanup"]:
-            lease(socket.socket(fileno=0))
+            with socket.socket(fileno=0) as conn:
+                try:
+                    lease(conn)
+                except Exception as exc:
+                    report("lease", exc)
+                    return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        report("startup", exc)
+        sys.exit(1)

@@ -153,6 +153,48 @@ class RuntimeManagerTests(unittest.TestCase):
         self.assertTrue(result['discovery'])
         self.assertEqual(result['targets'], [])
 
+    def test_discovery_socket_reports_stage_without_exception_details(self):
+        import io
+        import socket
+        from contextlib import redirect_stderr
+        from docker.errors import ImageNotFound
+        broker = module('broker')
+        request = dict(profile='example', tenant=1, admin='admin', gateway='vpn.example.org',
+                       port=443, discover=True)
+        for expected, failure in [('dns_failed', socket.gaierror('private-token')),
+                                  ('gateway_denied', ValueError('private-token')),
+                                  ('image_missing', ImageNotFound('private-token')),
+                                  ('launch_failed', RuntimeError('private-token')),
+                                  ('filter_failed', None), ('success', None)]:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                def launch(role, key, folder, network, uid):
+                    if failure:
+                        raise failure
+                    (folder / 'done').touch()
+                    if expected == 'success':
+                        (folder / 'methods').write_text('{"methods":["vpn_demo"]}')
+                        (folder / 'filtered').touch()
+                    else:
+                        (folder / 'filter_failed').touch()
+                        (folder / 'failed').touch()
+                    return 'a' * 64
+
+                client, server = socket.socketpair()
+                log = io.StringIO()
+                with client, server, redirect_stderr(log), patch.object(broker, 'ROOT', Path(directory)), \
+                        patch.object(broker, 'load_profile', return_value={'hosts': {}},
+                                     side_effect=failure if expected in ('dns_failed', 'gateway_denied') else None), \
+                        patch.object(broker, 'launch', launch), patch.object(broker.os, 'chown'), \
+                        patch.object(broker, 'cleanup'), patch.object(broker.time, 'sleep'):
+                    client.settimeout(1)
+                    client.sendall((json.dumps(request) + '\n').encode())
+                    broker.lease(server)
+                    result = json.loads(client.recv(1024))
+                    self.assertNotIn('private-token', log.getvalue())
+                    self.assertEqual(result, {'methods': ['vpn_demo']} if expected == 'success'
+                                     else {'error': expected})
+                    self.assertFalse(list(Path(directory).iterdir()))
+
     def test_gateway_dns_rejects_mixed_public_and_private_answers(self):
         profile = module('runtime_profile')
         with patch.object(profile.socket, 'getaddrinfo', return_value=[

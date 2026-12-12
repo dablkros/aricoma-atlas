@@ -40,6 +40,8 @@ const context = vm.createContext({
   apiRequest: async (url, options) => {
     calls.push({url, options});
     if (url.endsWith('/checkpoint/enabled')) return {enabled};
+    if (url.includes('/checkpoint/discover?') && method === 'fail')
+      throw {code:'checkpoint_dns_failed', safeMessage:'DNS failed.', requestId:'sample-id'};
     if (url.includes('/checkpoint/discover?')) return {methods: method ? ['vpn_first', method] : []};
     if (url.endsWith('/connections')) return options.body;
     if (url.endsWith('/plan')) {
@@ -148,6 +150,9 @@ vm.runInContext(app.slice(start, end), context);
   assert.equal(select('port').attributes['aria-invalid'], 'true');
   assert.equal(calls.length, startDiscovery);
   select('port').value = '443';
+  method = 'fail';
+  await select('discover').emit('click');
+  assert.match(select('message').textContent, /DNS failed.*sample-id/);
   method = '';
   await select('discover').emit('click');
   assert.equal(select('method').disabled, true);

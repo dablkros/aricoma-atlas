@@ -9,7 +9,8 @@ from urllib.parse import urlsplit
 
 
 LOGIN = r"vpn_[a-zA-Z0-9_-]{1,120}"
-METHOD = re.compile(r" *\[[^\]\r\n]{1,128}\]: (" + LOGIN + r") \(identity_provider\)")
+# snx-rs 6.7.2 prints the comma-separated factors for each visible realm.
+METHOD = re.compile(r" *\[[^\r\n]{0,256}\]: (" + LOGIN + r") \(([^()\r\n]{1,512})\)")
 METADATA = "/etc/atlas/snx-linux.json"
 
 
@@ -108,7 +109,7 @@ async def discover(profile):
             methods = set()
             async for line in output(child):
                 match = METHOD.fullmatch(line)
-                if match:
+                if match and "identity_provider" in {factor.strip() for factor in match[2].split(",")}:
                     methods.add(match[1])
             if await child.wait():
                 raise CheckpointError("discovery_failed")

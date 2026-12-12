@@ -37,6 +37,31 @@ class BrowserTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
 
+    def test_discovery_errors_are_distinct_and_sanitized(self):
+        import json
+        from unittest.mock import MagicMock
+        self.client.app.state.dependencies = SimpleNamespace(vpn=MagicMock())
+        self.client.cookies.set("atlas_csrf", "csrf")
+        headers = {"Origin": self.origin, "X-CSRF-Token": "csrf"}
+        path = "/prophylaxis/runs/checkpoint/discover?profile=test&gateway=vpn.example.org&tenant=1"
+        for payload, code in [
+            ({"methods": []}, "no_saml"),
+            ({"error": "dns_failed"}, "dns_failed"),
+            ({"error": "filter_failed"}, "filter_failed"),
+            ({"error": "private-token"}, "runtime_unavailable"),
+            ({"methods": ["private-token"]}, "runtime_unavailable"),
+            ({"methods": ["vpn_first", "vpn_second"]}, None),
+        ]:
+            with self.subTest(code=code), patch.object(auth, "socket") as sockets:
+                control = sockets.socket.return_value.__enter__.return_value
+                control.makefile.return_value.readline.return_value = json.dumps(payload).encode()
+                response = self.client.post(path, headers=headers)
+                self.assertNotIn("private-token", response.text)
+                if code:
+                    self.assertEqual(response.json()["error"]["code"], "checkpoint_" + code)
+                else:
+                    self.assertEqual(response.json(), payload)
+
     def test_owner(self):
         self.assertEqual(self.client.get(self.path).json()["customer"], "tenant")
         self.client.cookies.set("atlas_admin_session", "two")

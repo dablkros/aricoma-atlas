@@ -3332,9 +3332,11 @@ async function discoverCheckpointMethods() {
     vpnImport.method.disabled = false;
     vpnImportMessage('Select the approved SAML method, then review the profile.');
   } catch (error) {
-    vpnImportMessage(error.code === 'authentication_denied'
+    if (!vpnImport.dialog.open || revision !== vpnImport.revision) return;
+    const message = error.code === 'authentication_denied'
       ? 'Check the Atlas administrator session and HTTPS origin.'
-      : 'Discovery failed. Check the customer, gateway and Check Point runtime.', true);
+      : error.safeMessage || 'Discovery failed. Check the Check Point service on the Atlas host.';
+    vpnImportMessage(error.requestId ? message + ' Request ID: ' + error.requestId : message, true);
   } finally { setVPNImportBusy(); }
 }
 
