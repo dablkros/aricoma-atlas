@@ -43,7 +43,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install -r requirements.txt
+          python3 -m pip install -r requirements.txt -r deployment/checkpoint/requirements.txt
 
       # ---------------------------------------------------------------------
       # Python syntax
@@ -350,7 +350,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install -r requirements.txt
+          python3 -m pip install -r requirements.txt -r deployment/checkpoint/requirements.txt
 
       # ---------------------------------------------------------------------
       # OpenBao fresh deployment
@@ -443,7 +443,7 @@ jobs:
           cache: "pip"
       - name: Install dependencies and prepare ephemeral TLS
         run: |
-          python3 -m pip install -r requirements.txt
+          python3 -m pip install -r requirements.txt -r deployment/checkpoint/requirements.txt
           python3 scripts/ci_ingress.py fixtures --empty-inventory
           printf '%s\n' '127.0.0.1 netbox.atlas.test oxidized.atlas.test zabbix.atlas.test' | sudo tee -a /etc/hosts > /dev/null
       - name: Deploy OpenBao
@@ -525,7 +525,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install -r requirements.txt
+          python3 -m pip install -r requirements.txt -r deployment/checkpoint/requirements.txt
 
       # ---------------------------------------------------------------------
       # Fresh Atlas deployment
@@ -826,7 +826,7 @@ jobs:
       - name: Install BASE dependencies
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install -r requirements.txt
+          python3 -m pip install -r requirements.txt -r deployment/checkpoint/requirements.txt
 
       - name: Prepare BASE ingress certificates and DNS
         run: |
@@ -1042,7 +1042,7 @@ jobs:
 
       - name: Install HEAD dependencies
         run: |
-          python3 -m pip install -r requirements.txt
+          python3 -m pip install -r requirements.txt -r deployment/checkpoint/requirements.txt
 
       - name: Prepare HEAD ingress certificates and DNS
         run: |

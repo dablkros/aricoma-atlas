@@ -40,7 +40,7 @@ const context = vm.createContext({
   apiRequest: async (url, options) => {
     calls.push({url, options});
     if (url.endsWith('/checkpoint/enabled')) return {enabled};
-    if (url.includes('/checkpoint/discover?')) return {method};
+    if (url.includes('/checkpoint/discover?')) return {methods: method ? ['vpn_first', method] : []};
     if (url.endsWith('/connections')) return options.body;
     if (url.endsWith('/plan')) {
       requestCount++; payload = options.body;
@@ -120,7 +120,7 @@ vm.runInContext(app.slice(start, end), context);
   enabled = false;
   await select('format').emit('change');
   assert.equal(select('discover').disabled, true);
-  assert.match(select('message').textContent, /disabled/);
+  assert.match(select('message').textContent, /unavailable/);
   enabled = true;
   await select('format').emit('change');
   for (const id of ['file-group','profile-group','login','replace-row','export-password-group','fct-group'])
@@ -157,7 +157,7 @@ vm.runInContext(app.slice(start, end), context);
     await select('discover').emit('click');
     assert.equal(calls.at(-1).options.method, 'POST');
     assert.equal(calls.at(-1).url, '/api/prophylaxis/runs/checkpoint/discover?profile=example-vpn&tenant=1&gateway=vpn.example.org&port=443');
-    assert.equal(select('method').options[1].value, method);
+    assert.equal(select('method').options[2].value, method);
     assert.equal(select('plan').disabled, true);
     select('method').value = method;
     await select('method').emit('change');
@@ -173,6 +173,15 @@ vm.runInContext(app.slice(start, end), context);
     assert.equal(select('method').value, '', id);
     await review();
   }
+  select('auth-hosts').value = '*.example.org';
+  await select('auth-hosts').emit('input');
+  assert.equal(select('apply').disabled, true);
+  await select('plan').emit('click');
+  assert.equal(select('auth-hosts').attributes['aria-invalid'], 'true');
+  select('auth-hosts').value = 'Login.Example.org, login.example.org';
+  await select('auth-hosts').emit('input');
+  await select('plan').emit('click');
+  assert.match(select('review').textContent, /login.example.org/);
   await select('apply').emit('click');
   assert.equal(calls.at(-1).url, '/api/v1/vpn/connections');
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).options.body)), {
@@ -180,6 +189,7 @@ vm.runInContext(app.slice(start, end), context);
     allowed_prefixes:[], driver:'checkpoint-snx', vendor:'checkpoint', protocol:'ipsec',
     gateway_host:'vpn.example.org', gateway_port:443, auth_method:'interactive_saml',
     administrative_status:'enabled', secret_ref:'vpn/connections/example-vpn',
+    checkpoint_login:'vpn_example', checkpoint_auth_hosts:['login.microsoftonline.com','aadcdn.msauth.net','aadcdn.msftauth.net','login.example.org'],
   });
   assert.equal(calls.slice(startDiscovery).some(({url}) => url.includes('/forticlient/')), false);
   await select('assign').emit('click');

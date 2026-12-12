@@ -75,6 +75,8 @@ class VPNConnectionCreate(BaseModel):
     vendor: VPNVendor
     protocol: VPNProtocol
     driver: VPNDriver
+    checkpoint_login: str | None = Field(default=None, pattern=r"^vpn_[a-zA-Z0-9_-]{1,120}$")
+    checkpoint_auth_hosts: list[str] = Field(default_factory=list, max_length=64)
     gateway_host: str = Field(min_length=1, max_length=253)
     gateway_port: int | None = Field(default=None, ge=1, le=65535)
     auth_method: VPNAuthMethod
@@ -102,6 +104,8 @@ class VPNConnectionCreate(BaseModel):
                 raise ValueError("Invalid Check Point profile")
             from atlas.vpn.checkpoint import CheckpointError, hostname
             try:
+                for name in self.checkpoint_auth_hosts:
+                    hostname(name)
                 hostname(self.gateway_host)
             except CheckpointError:
                 raise ValueError("Check Point requires a DNS name") from None
@@ -114,6 +118,8 @@ class VPNConnectionCreate(BaseModel):
 class VPNConnectionPatch(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
+    checkpoint_login: str | None = Field(default=None, pattern=r"^vpn_[a-zA-Z0-9_-]{1,120}$")
+    checkpoint_auth_hosts: list[str] | None = Field(default=None, max_length=64)
     name: str | None = Field(default=None, min_length=1, max_length=200)
     vendor: VPNVendor | None = None
     protocol: VPNProtocol | None = None

@@ -3,11 +3,12 @@ Description=Atlas disposable Check Point lease
 After=docker.service
 Requires=docker.service
 [Service]
+EnvironmentFile=-/etc/atlas/runtime.env
 StandardInput=socket
 StandardOutput=null
 StandardError=null
-ExecStart=/usr/bin/python3 -I /usr/local/lib/atlas-checkpoint/broker.py
-ExecStopPost=/usr/bin/python3 -I /usr/local/lib/atlas-checkpoint/broker.py cleanup
+ExecStart=/usr/local/lib/atlas-checkpoint/venv/bin/python -I /usr/local/lib/atlas-checkpoint/broker.py
+ExecStopPost=/usr/local/lib/atlas-checkpoint/venv/bin/python -I /usr/local/lib/atlas-checkpoint/broker.py cleanup
 RuntimeMaxSec=70min
 LimitCORE=0
 NoNewPrivileges=yes

@@ -672,6 +672,8 @@ def main():
         else:
             info("Zabbix was not selected; skipping stage")
         deploy_backend(args)
+        if "atlas" in proxy["services"] and not args.prepare_only:
+            run_script(SCRIPTS_DIR / "deploy_checkpoint.py")
         deploy_proxy(args)
 
         print_result(

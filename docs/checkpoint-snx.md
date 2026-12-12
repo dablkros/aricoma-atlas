@@ -1,91 +1,216 @@
-# Check Point integration review • d4aa1c8 • feat/collectors
+# Check Point dynamic runtime
 
-Initial tree clean. Runtime activation blocked. No live customer test.
+The Atlas administrator creates the customer VPN profile in **Import VPN profile**,
+selects its discovered SAML method, reviews the authentication domains, saves it
+and assigns it to a NetBox Site. Test VPN and Prophylaxia resolve authorized
+management targets through the existing registry and NetBox integration.
+No per-customer `/etc/atlas/checkpoint.json` is required.
 
-* atlas/vpn/models.py already reserves checkpoint-snx. store.py persists SQLite profiles. service.py verifies NetBox tenant, VRF and Site/device assignments. Preserve that resolution and the existing OpenBao reference. Never put Microsoft credentials in it.
-* atlas/api/routes/vpn.py uses api/operator_auth.py, which accepts a local session (auth.py, OpenBao auth/local/users) or shared automation token. Neither proves permission for a specific customer. prophylaxis/run_models.py lacks a browser owner. Require explicit human session, tenant/profile grant and run ownership before any challenge.
-* prophylaxis/runs.py groups devices and closes sessions in finally. vpn/prophylaxis_client.py sends bearer-authenticated requests. vpn/worker_app.py open_session only accepts OpenVPN. Fortinet tests use a separate strongSwan MFA path via worker_client.py. Keep those paths intact. collector_app.py runs the existing collector.
-* static/app.js has VPN assignment, test and OTP controls. An OTP text field is unsuitable for SAML.
-* install.sh and update.sh manage /opt/aricoma-atlas. bin/atlasctl deploy uses scripts/deploy_backend.py which builds a long-lived vpn-worker and vpn-collector sharing its namespace. Joining it directly would expose loopback worker services and reuse networking after a crash. There is no per-run namespace allocator here. Do not mount Docker socket in Atlas.
-* Plan in order: verify engine contract offline, authorize job ownership, provision disposable isolated network with default-deny egress and collector, attach sandboxed browser via authenticated WSS, validate XFRM and approved target before releasing collection, reconcile on teardown. Existing .github/workflows/validate.yml runs unittest discovery. Preserve tests/test_vpn_worker_app.py and tests/test_vpn_test_ui.cjs.
+## Deployment on the existing VM
 
-## Engine review
-
-[6.7.2 source](https://github.com/ancwrd1/snx-rs/tree/v6.7.2). apps/snx-rs/src/main.rs prints the challenge before binding. crates/snxcore/src/otp.rs waits 120 seconds on 127.0.0.1:7779. Never publish or proxy it. Treat stdout as secret. Do not equate printing with listener readiness. No automatic retries.
-
-[Options](https://github.com/ancwrd1/snx-rs/blob/v6.7.2/docs/options.md) and crates/snxcore/src/tunnel/ipsec/auth.rs default to Windows even on Linux, including on metadata load failure. Require immutable readable Linux metadata and customer review of TRAC, secure_connect and machine-derived device ID before activation. Never bypass Conditional Access. Privileged VM admins can observe server-side authentication. Require customer approval of that trust boundary and unofficial client.
-
-[Cargo.toml](https://github.com/ancwrd1/snx-rs/blob/v6.7.2/Cargo.toml) declares AGPL-3.0. Before redistribution include COPYING and notices, provide corresponding source for shipped builds and review combined distribution and modified network service obligations with counsel. [Advisories](https://github.com/ancwrd1/snx-rs/security/advisories) reviewed 2026-12-12 list service control and PKCS#11 issues through 6.6.0. This does not certify 6.7.2. For upgrades review advisories and metadata, refresh both [release](https://github.com/ancwrd1/snx-rs/releases/tag/v6.7.2) digests, rerun help, parser, isolation and VM checks.
-
-## VM rollout and rollback • experimental only
-
-**Do not enable on customer systems until validated on a disposable Linux VM.** No production acceptance. No customer authentication was run. Use the existing single backend process. The grant is in memory. Additional ASGI workers would need coordinated revocation. A shared operator token cannot initiate a browser. One simultaneous lease is enforced by systemd and flock. Do not raise the limit without replacing global orphan reconciliation with per-lease cleanup.
-
-The driver uses existing SQLite columns and the reserved checkpoint-snx identifier, new ipsec and interactive_saml literals, and a conventional but unused secret_ref. No SQL migration. Registry validation verifies references only. The admin-owned /etc/atlas/checkpoint.json selects exactly one allowed login method per profile. No Microsoft secret is required. Discovery only returns that method if advertised. The registry name, ID, tenant, gateway, port, Site and VRF remain in Atlas/NetBox. SSH credentials still come from OpenBao.
-
-### Prerequisites
-
-* Install the reviewed revision at /opt/aricoma-atlas using the existing release process. The branch is not published by these changes. Require systemd, rootful Docker with BuildKit, iproute2, nftables, unshare, XFRM_USER, XFRM_INTERFACE and ESP support. Verify free UID/GID 12001 and 12002. Run the broker root-owned and never grant the operator a Docker socket. Docker administration is equivalent to host administration for this threat model.
-* Use the [shared HTTPS ingress](site-configuration.md#enable-https-on-an-existing-lab-vm). Check DNS, CA trust and the management allowlist before login. The dedicated Atlas virtual host forwards WebSocket upgrades only for the authentication viewer. Keep backend 8081, VNC 5900 and callback 7779 private. Disable recording at intermediaries. The standalone host nginx example is only for sites without the integrated Atlas virtual host.
-* Root owns /etc/atlas/checkpoint.json (0600). Copy the **example only for first install**. Replace all examples. hosts maps exact approved HTTPS authentication and asset FQDNs to current public IPv4 addresses. Documentation addresses fail validation intentionally. No wildcard, DNS override on the VM or general browser DNS. Revalidate CDN IPs and identity provider redirects before each rollout. Browser policy limits URLs and nftables limits IPs, not TLS SNI. Shared CDN addresses, browser internal pages, downloads, keyboard shortcuts, clipboard, sandbox enforcement and tenant boundaries require negative testing. Reject deployment on any escape. Never disable Chromium sandboxing. If the Docker seccomp/AppArmor policy prevents Chromium user namespaces, stop for a reviewed platform policy.
-* Require approved Linux metadata, TRAC identifiers, unofficial client, remote entry of credentials, host access controls, no swap or encrypted swap, disabled core dumps and no recording. Verify deployment/backend.yaml SSH host verification configuration. The existing beta defaults do not enforce SSH host keys. The dynamic collector does not yet provision a customer known_hosts file. Do not use real device credentials until host trust has been reviewed.
-* Pinning: both 6.7.2 tarballs and the [noVNC 1.6.0 source](https://github.com/novnc/noVNC/tree/v1.6.0) were hash-checked. noVNC is served locally, preserve LICENSE.txt and vendor notices, provide corresponding covered source under MPL 2.0. websockets 15.0.1. Debian packages (Chromium, Xvfb, x11vnc, socat, nftables, iproute2) use live Bookworm repositories. Lock a tested security snapshot and retain package licenses and source before distribution. Neither architecture was built here. Verify package availability, image architecture, actual help check, Chromium sandbox and kernel preflight on each.
-
-### Commands on a test VM
-
-Run from the installed checkout, with a configuration backup and no active jobs. The feature is off absent /etc/atlas/checkpoint-origin. Do not overwrite an existing policy.
+Use a maintenance window with no active VPN jobs. Commit and publish the reviewed
+release before running the existing updater from the VM source checkout.
 
 ```bash
-cd /opt/aricoma-atlas
-sudo atlasctl deploy
-sudo install -d -m 0755 /etc/atlas
-sudo test -e /etc/atlas/checkpoint.json || sudo install -m 0600 deployment/checkpoint/policy.example.json /etc/atlas/checkpoint.json
-sudoedit /etc/atlas/checkpoint.json
-sudoedit /etc/atlas/checkpoint-origin
-sudo chmod 0644 /etc/atlas/checkpoint-origin
-sudo bash deployment/checkpoint/install.sh
-sudo atlasctl deploy
+cd ~/aricoma-atlas
+sudo ./update.sh
 sudo atlasctl vpn checkpoint-status
-curl -fsS http://127.0.0.1:8081/api/health
-curl -fsS http://127.0.0.1:8081/api/ready
+sudo systemctl status atlas-checkpoint.socket atlas-runtime-reconcile.timer --no-pager
 ```
 
-Set checkpoint-origin to the exact HTTPS Origin without a trailing slash. Use the Atlas URL printed by deploy, including the port when it differs from 443. The backend checks that this value matches the configured UI. Set enabled and the profile's approved flag only for an authorized lab. The install helper builds fixed role images and checks kernel support in a throwaway namespace. It does not configure nginx. On update, drain jobs, stop socket, deploy the reviewed backend, rerun the helper, then deploy again. Recheck backend image tag before upgrades. Existing update.sh does not automatically install the privileged helper.
+When HTTPS has not yet been enabled on an Atlas LAB installation, use
+`sudo ./update.sh --enable-lab-ui` for the one-time CA migration described in
+[site configuration](site-configuration.md#enable-https-on-an-existing-lab-vm).
+DNS and client CA trust must already permit the printed Atlas HTTPS origin.
 
-### Test VPN before running collection
+`install.sh` installs root-owned Python code and Docker SDK 7.2.0 into
+`/usr/local/lib/atlas-checkpoint/`. It enables a permission-controlled systemd
+Unix socket and a reconciliation timer. `atlasctl deploy` builds the existing
+backend first, then the three fixed Check Point images when Atlas HTTPS is
+configured. Failed builds stop deployment. Jobs do not download images.
 
-Update the backend, broker and worker together. The test uses a dedicated single-target request to the existing host service. A broker from before this change cannot validate the probe or confirm teardown. If the feature was already provisioned, drain existing jobs, update Atlas and run the following from the installed checkout.
+The backend derives its origin from the configured Atlas HTTPS URL and mounts
+`/run/atlas-checkpoint` read-only. An existing `/etc/atlas/checkpoint-origin`
+override must match that URL. Remove an obsolete override when migrating.
+The old policy file is no longer consulted and may be archived by the administrator.
+
+## Import and authentication
+
+1. Sign in as an Atlas administrator over HTTPS.
+2. Select Check Point Remote Access (SAML), the gateway and port, the customer
+   and management VRF. Give the profile a unique connection ID and name.
+3. Discover the SAML methods advertised by the gateway and choose one.
+4. Choose Entra ID or Custom SAML. The Entra preset supplies
+   `login.microsoftonline.com`, `aadcdn.msauth.net` and `aadcdn.msftauth.net`.
+   Add exact redirect and asset domains required by the customer's login flow.
+   The preset is a starting list and does not guarantee coverage of every tenant.
+5. Review and save the profile, then assign it to the intended Site.
+6. Use Test VPN with a device in the customer's management VRF. The test probes
+   only that device's TCP port 22. Complete login and MFA yourself in the original
+   provider page shown by the embedded browser.
+
+The method and domain list are stored as secret-free VPN metadata in SQLite
+schema version 2. Existing profiles are migrated without changing Fortinet
+credentials. Previously saved Check Point profiles without a method must be
+updated before testing. The PATCH connection API accepts `checkpoint_login`
+and `checkpoint_auth_hosts`. Microsoft passwords and tokens are never stored
+in the profile or sent to OpenBao.
+
+## Host API and ownership
+
+The Runtime Manager retains the existing lease protocol over
+`/run/atlas-checkpoint/control`. The socket is owned by the Atlas service account
+with mode 0600. It has no TCP listener. One socket-activated process owns one
+lease and a global flock permits one active Check Point session initially.
+Disconnecting the caller cancels its lease. Existing session ownership and
+Origin validation protect the HTTP status, cancellation and WSS endpoints.
+
+The host parser rejects unknown request fields, Docker parameters, invalid
+identities, ambiguous operations and invalid targets. For a connection it reads
+an enabled Check Point profile from the installed registry and compares its
+customer, gateway and port. The backend performs NetBox Site/device/VRF target
+authorization before sending the lease. The socket caller is a trusted Atlas
+backend, not an arbitrary untrusted user API.
+
+Only the host runtime module uses the Docker SDK. It connects to the fixed
+local Engine socket, uses fixed image templates, and never accepts commands,
+images, capabilities, network modes, mounts or published ports from an RPC
+caller. No dynamic Compose file or additional Docker daemon is used. Existing
+Atlas deployment administration retains its existing Docker permissions.
+
+## Isolation and lifecycle
+
+Each job creates its own bridge network and worker namespace. Browser and
+collector join `container:<worker-id>`. Session containers have no published
+ports and are not attached to Atlas management networks. Labels identify the
+managed role, session, job and tenant. Cleanup checks labels before removing
+resources and never prunes unrelated resources.
+
+The worker currently runs as namespace root with only NET_ADMIN added after
+all capabilities are dropped. This keeps nftables and XFRM setup in one
+supervised process. A non-root VPN subprocess is not implemented. Browser
+and collector run as UIDs 12001 and 12002 without NET_ADMIN. Every role has a
+read-only root filesystem, no-new-privileges, disabled core dumps and disabled
+Docker logging. Browser profiles and policy files live in tmpfs. Challenge URLs
+travel over a private Unix socket and stdin, without being written into policy
+files or passed in Chromium arguments. VNC, callback and relay ports are not
+published on the host.
+
+The browser starts with a blank window and sandboxing enabled before declaring
+readiness. The SPA confirms readiness over the authenticated API after noVNC finishes its handshake. The worker then starts snx-rs. The native callback remains
+127.0.0.1:7779. No health request is sent to it. Browser access is revoked and
+the container is removed when authentication succeeds, before collection.
+
+Gateway and authentication names are resolved to public IPv4 addresses for each
+session. Private, loopback and link-local gateway/authentication destinations
+are rejected in this implementation. The gateway is pinned in the worker's
+hosts file. Chromium receives an independent resolver mapping. Collectors use
+literal management IPv4 addresses and do not depend on namespace-shared DNS
+files. snx-rs cannot change host DNS. IPv6 egress is denied by the inet nftables
+policy and the bridge is IPv4-only.
+
+Worker egress is limited to the pinned gateway, VPN transport, loopback and
+authorized tunnel probes. Browser traffic is limited by exact-domain Chromium
+policy and public destination IPv4/443 nftables rules. Collector traffic is
+limited to selected IPv4 destinations on snx-xfrm and TCP/22. Loss of the tunnel
+cannot move collector traffic to eth0. Shared CDN IPs remain a limitation of
+IP-level filtering. Chromium policy and redirect behavior require VM acceptance.
+
+Tunnel validation checks the Office Mode address, XFRM interface, paired ESP
+states, inbound/outbound policy, target routes and a bound TCP probe without
+printing IPsec keys. Collection reuses `atlas.vpn.collector_app` and the existing
+Prophylaxia command execution and result handling. Worker failure ends the lease.
+
+Cleanup removes browser, collector, worker and the session network, then the
+runtime directory. The worker gets a bounded graceful stop window. Failed
+cleanup is reported rather than acknowledged. The 30-second systemd reconciliation
+timer skips live leases using the same flock and retries abandoned resources
+after process or Docker failures. Socket activation also reconciles before a
+new lease. Reboot discards the tmpfs runtime directories.
+
+Default limits are 2 CPUs, 1 GiB memory, 256 processes, one concurrent session,
+120 seconds for operator readiness, the engine's 120-second OTP window and
+one hour for collection. CPU, memory and process limits can be set with
+`ATLAS_RUNTIME_CPUS`, `ATLAS_RUNTIME_MEMORY` and `ATLAS_RUNTIME_PIDS` in the
+root-managed `/etc/atlas/runtime.env`. Do not increase concurrency without
+replacing the global lease lock and validating parallel isolation.
+
+## Dependencies and compatibility
+
+Docker Engine, Compose, systemd, tmpfs `/run`, IPv4 bridge networking and a Linux
+kernel with nftables, XFRM_USER, XFRM_INTERFACE and ESP support are required.
+Keep the existing Atlas requirement for Docker Engine 28 or newer for loopback
+port isolation. snx-rs is installed only in the worker image.
+
+The image file uses Python 3.13.16 slim Bookworm, checksum-pinned snx-rs 6.7.2
+artifacts for AMD64 and ARM64, Chromium, Xvfb, x11vnc, socat and xdotool.
+The collector derives from the existing Atlas backend image. noVNC 1.6.0 is
+served locally by the existing SPA. Debian package versions follow the configured
+Bookworm repositories and are not fully reproducible snapshots.
+
+References reviewed on 2026-12-12 include the
+[Docker SDK container API](https://docker-py.readthedocs.io/en/stable/containers.html),
+[Docker SDK networks](https://docker-py.readthedocs.io/en/stable/networks.html),
+[snx-rs 6.7.2](https://github.com/ancwrd1/snx-rs/tree/v6.7.2),
+[noVNC API](https://novnc.com/noVNC/docs/API.html), and the
+[xdotool stdin implementation](https://github.com/jordansissel/xdotool/blob/main/cmd_type.c).
+The Entra starting domains also appear in Microsoft's
+[Entra connectivity prerequisites](https://learn.microsoft.com/en-us/entra/identity/hybrid/cloud-sync/how-to-prerequisites).
+That list does not certify the customer's interactive SAML redirect chain.
+
+## Acceptance on Linux
+
+Local Python and JavaScript tests use synthetic fixtures and mocked Docker.
+They do not certify XFRM or Chromium sandbox behavior. Docker Desktop startup
+was declined during this implementation. Neither architecture's images were
+built in that local environment. No real customer authentication was initiated.
+
+On an isolated Linux VM with iproute2, nftables and util-linux installed, run
+the synthetic namespace check. It uses only local fixture listeners, verifies
+XFRM link creation and checks IPv4 and IPv6 fallback after the link disappears.
+It compares host routes and resolver contents before and after the test.
 
 ```bash
-cd /opt/aricoma-atlas
-sudo bash deployment/checkpoint/install.sh
-sudo atlasctl vpn checkpoint-status
+sudo bash /opt/aricoma-atlas/deployment/checkpoint/verify_isolation.sh
 ```
 
-With the Check Point profile saved and assigned to a Site, open **Test VPN** as the same approved administrator over HTTPS. Select the customer, VPN, assigned Site and one device with a management IPv4 address in the selected VRF. The host policy must list that exact address in `targets`. TCP port 22 is fixed. Click **Connect, test and disconnect**. Verify the customer, original IdP address and browser security indicators before entering credentials. Complete MFA manually. Keep the dialog open until the test finishes.
+Verify all of the following before customer use.
 
-The test checks the Office Mode address, inbound and outbound XFRM state and policies, and the route. One TCP connection is bound to the tunnel and assigned address. A pass requires successful reachability and explicit cleanup confirmation from the broker. Expect the address, target, elapsed time and cleanup result in the dialog. No collector is started and no SSH credentials are used. This does not verify SSH authentication. Repeat with **Cancel test**, an expired login and an unavailable approved target. Each must fail without retries. Verify no remaining containers with `sudo atlasctl vpn checkpoint-status`.
+- Build all three images on AMD64 and ARM64. Confirm pinned engine version and
+  CLI arguments, Chromium sandbox startup, effective NET_ADMIN and absence of
+  capabilities in browser and collector. Never fix a failure using privileged
+  mode, host networking or disabled browser sandboxing.
+- Record host routes, DNS and XFRM state without keys. Use synthetic authentication
+  and an explicitly authorized test endpoint. Compare the host after cleanup.
+- Confirm TLS, login, wrong Origin rejection, expired-session rejection and
+  cross-tenant profile/target rejection. Confirm the browser is ready before
+  the OTP countdown starts and disappears immediately after authentication.
+- Verify only snx-xfrm carries collector traffic. Remove the tunnel route and
+  kill the VPN process during collection. Test IPv6, direct management access,
+  unapproved navigation, clipboard, downloads and denied authentication domains.
+- Cancel at each lifecycle stage. Kill browser, worker and collector separately.
+  Restart backend, Runtime Manager and Docker. Confirm reconciliation removes
+  only owned resources and that the next job gets a fresh namespace and profile.
+- Verify log output contains no credentials, challenge URLs, tokens or browser
+  input. Exercise an existing Fortinet profile after the update.
 
-The existing test POST returns HTTP 202 and an operation ID for this driver. The existing session-bound authentication status, cancel and WebSocket routes serve that ID. Polling stops at FINISHED. A test loses its lease after 15 seconds without an owner poll during sign-in or validation. Final results expire after 60 seconds. A missing cleanup acknowledgement is a failure even after a successful probe. Check the service on the VM before retrying. Other drivers retain their original test paths.
+## Upgrade and rollback
 
-### Acceptance by authorized operator
+Update backend, host service and role images together with no active jobs.
+Schema 2 adds method/domain metadata. Older releases that only support schema 1
+will reject that registry. Take a consistent SQLite backup using SQLite's backup
+API before upgrading. Restore it only during an intentional rollback, accounting
+for any profiles created since the backup.
 
-1. Confirm service health, browser TLS trust and running socket. Record host routes, DNS and interface names without IPsec keys. Use an isolated test tenant with only the intended NetBox checks enabled. The existing Run Prophylaxis button processes all selected NetBox checks.
-2. Sign in with the approved individual admin over HTTPS. Open **Import VPN profile** and select **Check Point Remote Access (SAML)**. Enter the gateway FQDN and port (default 443). Choose the NetBox customer and management VRF. Enter a profile name and check that the suggested connection ID matches the profile key in /etc/atlas/checkpoint.json. Choose **Discover authentication methods** and select the approved Entra ID method. Discovery verifies the single login type defined by host policy. The registry stores the connection settings without a Microsoft password. Use **Review import**, **Save profile**, then **Assign to Sites**. Verify the customer and connection are preselected, select the intended Site and review the assignment before applying it. Confirm another tenant, wrong admin and unapproved target are rejected.
-3. Start Prophylaxia. Verify the customer, profile, countdown, original address bar and security indicators. Verify clipboard and prohibited navigation fail. A different browser session must not attach. Manually complete Entra login and Authenticator approval once. Never photograph the viewport.
-4. Confirm the native callback and immediate viewer closure. Confirm the browser container disappears, validation completes and only then SSH begins. Check the worker namespace for snx-xfrm, Office Mode IPv4, inbound/outbound policy and state counts, and each intended route. Do not dump XFRM keys. Compare host routes and DNS to baseline. The collector accepts only SSH/22 to listed IPv4 targets. The first target receives a TCP probe. Verify actual SSH success for each device, original raw output and report processing. Confirm no second prompt within the group.
-5. Check atlasctl vpn checkpoint-status after completion. No session containers or per-lease directories should remain. Check existing Fortinet tests and OpenVPN collection.
-6. Repeat separately with cancellation, expiry beyond 120 s, declined MFA, Conditional Access denial, browser crash, worker death, collection failure, backend restart and update. Expect no automatic retry, no direct fallback, no subsequent collection on a failed tunnel and no residual viewer, routes or lease. Verify no sensitive data in logs. Denied policy may appear only on the provider page. Atlas cannot infer a specific rejection from an absent callback.
-7. Test disallowed Origin, duplicate viewer, expired login, cross-tenant assignment, overlapping customer ranges in successive runs, denied browser access to internal services and stale cleanup on socket activation. Do not accept solely on unit test results.
-
-Rollback while the new backend is still running: cancel active jobs, unassign Check Point profiles and export registry metadata securely. Older versions do not recognize the new enum values even for disabled records. Restore a compatible registry backup before downgrading, preserving any later inventory changes. To turn off only this integration:
+To stop Check Point sessions without changing existing Fortinet configuration,
+stop active Check Point instances and disable its socket and reconciliation timer.
+Restore the reviewed older code, matching images and matching registry backup
+before redeploying an older release.
 
 ```bash
-sudo systemctl disable --now atlas-checkpoint.socket
+sudo systemctl disable --now atlas-checkpoint.socket atlas-runtime-reconcile.timer
 sudo systemctl stop 'atlas-checkpoint@*.service'
-sudo mv /etc/atlas/checkpoint-origin /etc/atlas/checkpoint-origin.disabled
-sudo atlasctl deploy
 sudo atlasctl vpn checkpoint-status
 ```
 
-Leave shared HTTPS enabled. Remove a standalone nginx block only if it was installed separately. Keep policy backups restricted. Verify baseline routes and existing VPN operation.
+Keep the shared HTTPS ingress available for Atlas and NetBox.

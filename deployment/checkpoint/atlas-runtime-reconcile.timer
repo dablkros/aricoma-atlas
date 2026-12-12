@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for abandoned Atlas VPN sessions
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+[Install]
+WantedBy=timers.target

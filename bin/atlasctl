@@ -591,6 +591,7 @@ main() {
             case "${1:-}" in
                 checkpoint-status)
                     systemctl is-active atlas-checkpoint.socket || true
+                    systemctl is-active atlas-runtime-reconcile.timer || true
                     docker ps --filter label=org.aricoma.atlas.checkpoint --format '{{.Image}} {{.Status}}'
                     ;;
                 list|show|resolve|validate)

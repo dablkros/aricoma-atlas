@@ -3140,12 +3140,14 @@ const vpnImport = {
   port: document.querySelector('#vpn-import-port'),
   login: document.querySelector('#vpn-import-login'),
   saml: document.querySelector('#vpn-import-saml'),
+  provider: document.querySelector('#vpn-import-provider'),
+  authHosts: document.querySelector('#vpn-import-auth-hosts'),
   method: document.querySelector('#vpn-import-method'),
   discover: document.querySelector('#vpn-import-discover'),
   detailsHint: document.querySelector('#vpn-import-details-hint'),
   nameLabel: document.querySelector('#vpn-import-name-label'),
   replaceRow: document.querySelector('#vpn-import-replace-row'),
-  discoveredMethod: null,
+  discoveredMethods: [],
   profile: document.querySelector('#vpn-import-profile'),
   exportPassword: document.querySelector('#vpn-import-export-password'),
   exportPasswordGroup: document.querySelector('#vpn-import-export-password-group'),
@@ -3222,7 +3224,7 @@ function isCheckpointImport() {
 }
 
 function resetCheckpointMethod() {
-  vpnImport.discoveredMethod = null;
+  vpnImport.discoveredMethods = [];
   vpnImport.method.replaceChildren(new Option('Discover methods first', ''));
   vpnImport.method.disabled = true;
   if (isCheckpointImport()) vpnImport.planButton.disabled = true;
@@ -3245,7 +3247,11 @@ function validateVPNImport(discovery = false) {
       return vpnImportFieldError(vpnImport.gateway, 'Enter a gateway DNS name without a protocol, port or path.');
     if (!Number.isInteger(payload.gateway_port) || payload.gateway_port < 1 || payload.gateway_port > 65535)
       return vpnImportFieldError(vpnImport.port, 'Enter a port between 1 and 65535.');
-    if (!discovery && (!vpnImport.discoveredMethod || vpnImport.method.value !== vpnImport.discoveredMethod))
+    if (payload.checkpoint_auth_hosts.length > 64 || payload.checkpoint_auth_hosts.some(domain =>
+        domain.length > 253 || !/^[a-z]{2,63}$/.test(domain.split('.').pop()) || !domain.includes('.') ||
+        !domain.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))))
+      return vpnImportFieldError(vpnImport.authHosts, 'Use up to 64 exact DNS names without wildcards, URLs or IP addresses.');
+    if (!discovery && !vpnImport.discoveredMethods.includes(vpnImport.method.value))
       return vpnImportFieldError(vpnImport.method, 'Select the approved authentication method.');
   } else {
     if (!vpnImport.data) return vpnImportFieldError(vpnImport.file, 'Choose a VPN profile file.');
@@ -3317,17 +3323,18 @@ async function discoverCheckpointMethods() {
   const revision = vpnImport.revision;
   setVPNImportBusy('Discovering authentication methods', 'Checking the approved Check Point gateway.');
   try {
-    const { method } = await apiRequest('/api/prophylaxis/runs/checkpoint/discover?' + params, {method: 'POST'});
+    const result = await apiRequest('/api/prophylaxis/runs/checkpoint/discover?' + params, {method: 'POST'});
     if (!vpnImport.dialog.open || revision !== vpnImport.revision) return;
-    if (typeof method !== 'string' || !/^vpn_[a-zA-Z0-9_-]{1,120}$/.test(method)) throw new Error();
-    vpnImport.discoveredMethod = method;
-    vpnImport.method.replaceChildren(new Option('Select a method', ''), new Option('Entra ID · ' + method, method));
+    const methods = result.methods;
+    if (!methods.length || !methods.every(method => typeof method === 'string' && /^vpn_[a-zA-Z0-9_-]{1,120}$/.test(method))) throw new Error();
+    vpnImport.discoveredMethods = methods;
+    vpnImport.method.replaceChildren(new Option('Select a method', ''), ...methods.map(value => new Option(value, value)));
     vpnImport.method.disabled = false;
     vpnImportMessage('Select the approved SAML method, then review the profile.');
   } catch (error) {
     vpnImportMessage(error.code === 'authentication_denied'
       ? 'Check the Atlas administrator session and HTTPS origin.'
-      : 'Discovery failed. Check the approved connection ID, customer, gateway and Check Point worker.', true);
+      : 'Discovery failed. Check the customer, gateway and Check Point runtime.', true);
   } finally { setVPNImportBusy(); }
 }
 
@@ -3374,8 +3381,10 @@ function vpnImportPayload() {
     allowed_prefixes: [],
   };
   if (isCheckpointImport()) {
-    // The host policy owns the single approved login type. The registry stores no Entra credentials.
+    // Persist the selected method and domain policy with the customer profile.
     return {
+      checkpoint_login: vpnImport.method.value || null,
+      checkpoint_auth_hosts: [...new Set([...(vpnImport.provider.value === 'entra' ? ['login.microsoftonline.com', 'aadcdn.msauth.net', 'aadcdn.msftauth.net'] : []), ...vpnImport.authHosts.value.toLowerCase().split(/[\s,]+/).filter(Boolean)])],
       ...connection, driver: 'checkpoint-snx', vendor: 'checkpoint', protocol: 'ipsec',
       auth_method: 'interactive_saml', administrative_status: 'enabled',
       gateway_host: vpnImport.gateway.value.trim().toLowerCase(), gateway_port: Number(vpnImport.port.value),
@@ -3398,7 +3407,7 @@ function vpnImportPayload() {
 
 function vpnImportErrorMessage(error) {
   const messages = {
-    connection_id_conflict: 'This connection ID is already registered. Use a unique approved profile ID.',
+    connection_id_conflict: 'This connection ID is already registered. Use a unique profile ID.',
     vpn_export_password_required: 'Enter the password used to export this profile.',
     encrypted_secret_integrity_failed: 'The export password does not verify the encrypted profile. Check the export password and try again.',
     invalid_phase1_dh: 'The profile contains an invalid Phase 1 DH group.',
@@ -3445,7 +3454,8 @@ async function planVPNImport() {
     vpnImport.review.textContent = [
       body.name + ' (' + body.connection_id + ')', 'Check Point IPsec',
       vpnImport.tenant.selectedOptions[0].label, vpnImport.vrf.selectedOptions[0].label,
-      body.gateway_host + ':' + body.gateway_port, 'Entra ID · ' + vpnImport.method.value,
+      body.gateway_host + ':' + body.gateway_port, (vpnImport.provider.value === 'entra' ? 'Entra ID' : 'Custom SAML') + ' · ' + body.checkpoint_login,
+      'Allowed domains · ' + [...new Set([body.gateway_host, ...body.checkpoint_auth_hosts])].join(', '),
     ].join(' · ');
     vpnImport.review.hidden = false;
     vpnImport.apply.disabled = false;
@@ -3567,7 +3577,7 @@ async function vpnImportFormatChanged() {
   vpnImport.fileGroup.hidden = vpnImport.profileGroup.hidden = checkpoint;
   vpnImport.gatewayGroup.hidden = vpnImport.portGroup.hidden = vpnImport.saml.hidden = !checkpoint;
   vpnImport.advanced.open = checkpoint;
-  vpnImport.detailsHint.textContent = checkpoint ? 'use the ID approved on the Atlas host' : 'generated from the profile';
+  vpnImport.detailsHint.textContent = checkpoint ? 'saved with this customer profile' : 'generated from the profile';
   vpnImport.nameLabel.textContent = checkpoint ? 'VPN profile name' : 'Connection name';
   vpnImport.profile.replaceChildren(new Option('Choose a file first', ''));
   vpnImport.data = vpnImport.fctData = null;
@@ -3578,6 +3588,8 @@ async function vpnImportFormatChanged() {
   }
   vpnImport.port.removeAttribute('aria-invalid');
   vpnImport.port.value = '443';
+  vpnImport.provider.value = 'entra';
+  vpnImport.authHosts.value = '';
   vpnImport.mfa.value = 'none';
   vpnImport.replace.checked = false;
   vpnImport.planButton.disabled = checkpoint;
@@ -3591,12 +3603,20 @@ async function vpnImportFormatChanged() {
   setVPNImportBusy('Checking Check Point availability', 'Checking the Atlas configuration.');
   try {
     const result = await apiRequest('/api/prophylaxis/runs/checkpoint/enabled');
-    if (!result.enabled) return vpnImportMessage('Check Point is disabled on this Atlas host.', true);
+    if (!result.enabled) return vpnImportMessage('Check Point runtime is unavailable. Deploy the current Atlas release and check Runtime Manager status.', true);
     vpnImport.discover.disabled = false;
-    vpnImportMessage('Enter the gateway and approved connection details, then discover the SAML method.');
+    vpnImportMessage('Enter the gateway and profile details, then discover the SAML methods.');
   } catch {
     vpnImportMessage('Could not check Check Point availability.', true);
   } finally { setVPNImportBusy(); }
+}
+for (const field of [vpnImport.provider, vpnImport.authHosts]) {
+  const changed = () => {
+    field.removeAttribute('aria-invalid');
+    resetVPNImportPlan();
+  };
+  field.addEventListener('input', changed);
+  field.addEventListener('change', changed);
 }
 vpnImport.discover.addEventListener('click', discoverCheckpointMethods);
 vpnImport.name.addEventListener('input', () => { if (isCheckpointImport()) suggestVPNConnectionDetails(); });

@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Run from the reviewed Atlas checkout after deploying the backend.
+# Root-owned Runtime Manager installation. Dynamic jobs never install packages.
 set -euo pipefail
 test "$(id -u)" = 0
 test -x /usr/bin/docker
-test -s /etc/atlas/checkpoint.json
-test -s /etc/atlas/checkpoint-origin
-test -d /run
 test "$(findmnt -no FSTYPE /run)" = tmpfs
-docker image inspect aricoma-atlas-backend:0.5.0-beta >/dev/null
-# Kernel checks live only in a throwaway namespace.
-unshare --net sh -ec 'ip link add probe0 type xfrm if_id 42; ip xfrm state count >/dev/null; nft list tables >/dev/null'
-for role in worker browser collector; do
-    docker build --target "$role" -f deployment/checkpoint/Dockerfile -t "atlas-checkpoint-$role:6.7.2" .
-done
 install -d -m 0755 /usr/local/lib/atlas-checkpoint
-install -m 0644 deployment/checkpoint/broker.py /usr/local/lib/atlas-checkpoint/
-install -m 0644 deployment/checkpoint/atlas-checkpoint{.socket,@.service} /etc/systemd/system/
+python3 -m venv /usr/local/lib/atlas-checkpoint/venv
+/usr/local/lib/atlas-checkpoint/venv/bin/python -m pip install --disable-pip-version-check -r deployment/checkpoint/requirements.txt
+for module in broker runtime request runtime_profile; do
+    install -o root -g root -m 0644 "deployment/checkpoint/${module}.py" /usr/local/lib/atlas-checkpoint/
+done
+install -o root -g root -m 0644 deployment/checkpoint/atlas-checkpoint{.socket,@.service} /etc/systemd/system/
+install -o root -g root -m 0644 deployment/checkpoint/atlas-runtime-reconcile.{service,timer} /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now atlas-checkpoint.socket
 systemctl is-active --quiet atlas-checkpoint.socket
+systemctl enable --now atlas-runtime-reconcile.timer
+if [[ "${1:-}" != --host-only ]]; then
+    /opt/aricoma-atlas/.venv/bin/python /opt/aricoma-atlas/scripts/deploy_checkpoint.py
+fi

@@ -852,8 +852,8 @@ def prepare_runtime(
             "ATLAS_ZABBIX_URL": "http://atlas-zabbix-web:8080/api_jsonrpc.php",
             "ATLAS_ZABBIX_UI_URL": ui_urls["zabbix"],
         })
-    if CHECKPOINT_ORIGIN.is_file():
-        origin = CHECKPOINT_ORIGIN.read_text().strip()
+    if CHECKPOINT_ORIGIN.is_file() or "atlas" in ui_urls:
+        origin = CHECKPOINT_ORIGIN.read_text().strip() if CHECKPOINT_ORIGIN.is_file() else ui_urls["atlas"].rstrip("/")
         if "atlas" in ui_urls and origin != ui_urls["atlas"].rstrip("/"):
             raise ValueError(f"Set {CHECKPOINT_ORIGIN} to {ui_urls['atlas'].rstrip('/')}")
         if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", origin):

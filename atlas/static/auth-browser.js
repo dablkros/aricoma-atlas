@@ -50,11 +50,20 @@ async function watchAuthentication(run, onProgress = null) {
           if (cancelled) continue;
           current = new RFB(viewport, 'wss://' + location.host + path + '/view');
           current.scaleViewport = true;
+          current.addEventListener('connect', async () => {
+            if (cancelled || dialog.dataset.run !== run) return;
+            try {
+              await apiRequest(path + '/ready', {method: 'POST', headers});
+            } catch {
+              await cancel();
+              toast('Could not confirm authentication viewer readiness.', 'warning');
+            }
+          }, {once: true});
           current.addEventListener('disconnect', close, {once:true});
         }
         if (dialog.dataset.run === run) {
           dialog.querySelector('output').textContent = info.state + ' · ' +
-            Math.max(0, Math.ceil(info.deadline - Date.now()/1000)) + ' s';
+            (info.deadline ? Math.max(0, Math.ceil(info.deadline - Date.now()/1000)) + ' s' : 'Preparing sign-in');
         }
       } else {
         close();

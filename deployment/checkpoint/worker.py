@@ -71,7 +71,10 @@ async def probe_target(target, address):
 def protect(config, targets):
     lines = ["table inet atlas {", "chain input { type filter hook input priority 0; policy drop; iifname lo accept; ct state established,related accept; udp sport { 500, 4500 } accept; ip protocol esp accept; }", "chain forward { type filter hook forward priority 0; policy drop; }",
              "chain output { type filter hook output priority -150; policy drop;",
-             "meta skuid 0 accept", "oifname lo ip daddr 127.0.0.1 tcp dport 7779 meta skuid 12001 accept",
+             f'meta skuid 0 oifname "eth0" ip daddr {ipaddress.IPv4Address(config["gateway_address"])} tcp dport {int(config.get("port", 443))} accept',
+             f'meta skuid 0 oifname "eth0" ip daddr {ipaddress.IPv4Address(config["gateway_address"])} udp dport {{ 500, 4500 }} accept',
+             f'meta skuid 0 oifname "eth0" ip daddr {ipaddress.IPv4Address(config["gateway_address"])} ip protocol esp accept',
+             "meta skuid 0 oifname lo accept", "oifname lo ip daddr 127.0.0.1 tcp dport 7779 meta skuid 12001 accept",
              "oifname lo ip saddr 127.0.0.1 tcp sport 5900 meta skuid 12001 accept",
              "oifname lo ip daddr 127.0.0.1 tcp dport 5900 meta skuid 12001 accept"]
     for host, address in config["hosts"].items():
@@ -81,6 +84,7 @@ def protect(config, targets):
             raise ValueError()
         lines.append(f'meta skuid 12001 oifname "eth0" ip daddr {addr} tcp dport 443 accept')
     for addr in targets:
+        lines.append(f'meta skuid 0 oifname \"snx-xfrm\" ip daddr {addr} tcp dport 22 accept')
         lines.append(f'meta skuid 12002 oifname "snx-xfrm" ip daddr {addr} tcp dport 22 accept')
     subprocess.run(["nft", "-f", "-"], input="\n".join(lines + ["}", "}",""]),
                    check=True, text=True, timeout=4)
@@ -88,20 +92,25 @@ def protect(config, targets):
 
 async def run():
     config = json.loads((root / "policy").read_text())
-    profile = Profile(config["gateway"], tuple(config["hosts"]), config.get("port", 443))
+    profile = Profile(config["gateway"], tuple(config["hosts"]) or (config["gateway"],), config.get("port", 443))
     targets = [str(ipaddress.IPv4Address(t)) for t in config["targets"]]
     if json.loads(Path("/etc/atlas/snx-linux.json").read_text()) != {"os_name": "Linux"}:
         raise ValueError()
     Path("/run/snx").mkdir()
     protect(config, targets)
     methods = await discover(profile)
+    if config["discovery"]:
+        (root / "methods").write_text(json.dumps({"methods": methods}))
+        (root / "filtered").touch()
+        return
     if config["login"] not in methods:
         raise ValueError()
     (root / "filtered").touch()
-    if config["discovery"]:
-        return
     async with asyncio.timeout(35):
         while not (root / "browser/ready").exists():
+            await asyncio.sleep(.2)
+    async with asyncio.timeout(120):
+        while not (root / "operator-ready").exists():
             await asyncio.sleep(.2)
     async with process(profile.command(config["login"]) + ["--no-dns=true"]) as child:
         async with asyncio.timeout(25):
@@ -112,7 +121,7 @@ async def run():
                 await asyncio.sleep(.05)
         (root / "deadline").write_text(str(int(time.time()) + 119))
         _, writer = await asyncio.open_unix_connection(str(root / "browser/start"))
-        writer.write(json.dumps([config["hosts"], url]).encode())
+        writer.write(json.dumps(url).encode())
         await writer.drain()
         writer.close()
         del url

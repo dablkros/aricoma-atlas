@@ -515,6 +515,7 @@ main() {
     install_site_configuration "$source_dir"
     install_admin_cli
     install_runtime_tmpfiles
+    (cd "$ATLAS_ROOT" && bash deployment/checkpoint/install.sh --host-only)
     verify_installation
 
     header "ATLAS HOST READY"

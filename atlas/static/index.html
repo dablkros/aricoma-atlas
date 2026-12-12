@@ -409,10 +409,15 @@
           <section id="vpn-import-saml" class="vpn-import-section" aria-labelledby="vpn-import-saml-heading" hidden>
             <div class="vpn-import-section-heading"><span>3</span><div>
               <h3 id="vpn-import-saml-heading">Interactive sign-in</h3>
-              <p id="vpn-import-saml-help">Discovery checks the gateway for the method approved on this host. Sign in and approve MFA when the collection job runs.</p>
+              <p id="vpn-import-saml-help">Discover the gateway’s SAML methods and select one. Sign in and approve MFA when testing or collecting.</p>
             </div></div>
             <div class="inventory-fields">
               <div class="field-group">
+                <label for="vpn-import-provider">Identity provider</label>
+                <select id="vpn-import-provider"><option value="entra">Microsoft Entra ID</option><option value="custom">Custom SAML</option></select>
+                <label for="vpn-import-auth-hosts">Additional authentication domains</label>
+                <textarea id="vpn-import-auth-hosts" placeholder="One exact domain per line"></textarea>
+                <p>Entra ID includes login.microsoftonline.com, aadcdn.msauth.net and aadcdn.msftauth.net. Add exact redirect and asset domains required by your provider.</p>
                 <label for="vpn-import-method">Authentication method</label>
                 <select id="vpn-import-method" disabled><option value="">Discover methods first</option></select>
               </div>

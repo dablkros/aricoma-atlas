@@ -910,7 +910,7 @@ LAB VM s certifikátmi od Atlas Lab CA použi jednorazovo
 spoločnú LAB CA a certifikát pre Atlas, NetBox a ďalšie nakonfigurované služby.
 Záznam `atlas.<doména NetBoxu>` nasmeruj na management IP a na klientovi
 nahraď dôveryhodnú LAB CA podľa [postupu](docs/site-configuration.md#enable-https-on-an-existing-lab-vm).
-[Check Point](docs/checkpoint-snx.md) vyžaduje aj samostatnú konfiguráciu hostiteľa.
+[Check Point](docs/checkpoint-snx.md) používa hostiteľskú službu inštalovanú cez install.sh a profil spravovaný v UI.
 
 Lokálnu dostupnosť backendu na VM overíš príkazom
 

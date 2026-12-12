@@ -166,7 +166,7 @@ class VPNRegistryTests(unittest.TestCase):
             versions = database.execute(
                 "SELECT version FROM vpn_registry_migrations ORDER BY version"
             ).fetchall()
-        self.assertEqual(versions, [(1,)])
+        self.assertEqual(versions, [(1,), (2,)])
 
     def test_resolver_isolates_tenants_with_overlapping_ip(self):
         self.seed()

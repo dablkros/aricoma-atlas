@@ -113,21 +113,6 @@ class Lifecycle(unittest.TestCase):
                 self.assertFalse(folder.exists())
                 self.assertNotIn("job", auth.active)
 
-    def test_namespace_restrictions(self):
-        import runpy
-        from unittest.mock import Mock
-        launcher = runpy.run_path("deployment/checkpoint/broker.py")["launch"]
-        docker = Mock()
-        launcher.__globals__["docker"] = docker
-        launcher("browser", "key", "/run/example", "container:worker", "12001:12001")
-        args = docker.call_args.args
-        self.assertIn("container:worker", args)
-        self.assertIn("--cap-drop=ALL", args)
-        self.assertIn("12001:12001", args)
-        for option in ("--privileged", "--cap-add=NET_ADMIN", "--publish", "-p", "host"):
-            self.assertNotIn(option, args)
-        self.assertNotIn("docker.sock", " ".join(args))
-
     def test_collection_profile_forwarded(self):
         collector = auth.LocalCollector(SimpleNamespace(state=lambda: "COLLECTING", folder=Path("/tmp")),
                                         ("192.0.2.1",))
@@ -259,6 +244,8 @@ class InteractiveConnectivityTests(unittest.TestCase):
         if outcome == "cleanup":
             cleanup.side_effect = RuntimeError("simulated cleanup failure")
         lease.__globals__.update(ROOT=self.root, POLICY_FILE=policy, launch=launch,
+                                 load_profile=lambda request: dict(gateway=request.gateway, hosts={}, targets=list(request.targets)),
+                                 runtime=lambda: Mock(),
                                  os=SimpleNamespace(chown=Mock()), docker=Mock(), cleanup=cleanup)
         thread = threading.Thread(target=broker, daemon=True)
         thread.start()
@@ -288,12 +275,20 @@ class InteractiveConnectivityTests(unittest.TestCase):
         self.client.cookies.set("atlas_admin_session", "one")
         folder = folders[0]
         if outcome == "passed":
+            self.assertEqual(self.client.post(path + "/ready").status_code, 409)
             with socket.socket(socket.AF_UNIX) as view:
                 view.bind(str(folder / "browser/view"))
                 view.listen()
                 view.settimeout(3)
                 with self.client.websocket_connect(path + "/view", subprotocols=["binary"]) as ws:
                     with view.accept()[0] as upstream:
+                        self.assertFalse((folder / "operator-ready").exists())
+                        self.assertEqual(self.client.post(path + "/ready").status_code, 200)
+                        for _ in range(100):
+                            if (folder / "operator-ready").exists():
+                                break
+                            time.sleep(.01)
+                        self.assertTrue((folder / "operator-ready").exists())
                         upstream.settimeout(3)
                         upstream.sendall(b"synthetic viewport")
                         self.assertEqual(ws.receive_bytes(), b"synthetic viewport")

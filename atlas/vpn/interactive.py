@@ -55,6 +55,7 @@ class Grant:
     connection: object
     folder: Path | None
     cancelled: threading.Event = field(default_factory=threading.Event)
+    operator_ready: threading.Event = field(default_factory=threading.Event)
     attached: bool = False
     testing: bool = False
     closing: bool = False
@@ -85,6 +86,8 @@ class Grant:
         if deadline:
             if deadline <= time.time():
                 return "AUTH_TIMEOUT"
+            return "AUTHENTICATING" if self.attached else "AUTH_REQUIRED"
+        if (self.folder / "browser/ready").exists():
             return "AUTHENTICATING" if self.attached else "AUTH_REQUIRED"
         return "CONNECTING"
 
@@ -131,6 +134,7 @@ def _lease(grant, targets):
     payload = dict(profile=connection.connection_id, tenant=connection.tenant_id,
                    admin=grant.user[0], gateway=connection.gateway_host,
                    port=connection.gateway_port or 443)
+    payload["job"] = str(grant.run)
     if grant.testing:
         # A legacy broker requires targets and therefore cannot start a collector for a test.
         payload["test_target"] = targets[0]
@@ -146,10 +150,21 @@ def _lease(grant, targets):
                 raise VPNProphylaxisError("checkpoint_denied")
             grant.folder = ROOT / key
             audit.info("checkpoint opened run=%s admin=%s tenant=%s", grant.run, grant.user[0], connection.tenant_id)
+            def signal_ready():
+                while not grant.closing:
+                    if grant.operator_ready.wait(.2):
+                        try:
+                            control.sendall(b"ready\n")
+                        except OSError:
+                            grant.cancelled.set()
+                        return
+            readiness = threading.Thread(target=signal_ready, daemon=True)
+            readiness.start()
             try:
                 yield
             finally:
                 grant.closing = True
+                readiness.join(1)
                 try:
                     control.shutdown(socket.SHUT_WR)
                 except OSError:
@@ -166,7 +181,7 @@ def _lease(grant, targets):
 
 
 def _wait_ready(grant):
-    end = time.monotonic() + 230
+    end = time.monotonic() + 350
     while time.monotonic() < end:
         if grant.testing and time.monotonic() - grant.last_poll > 15:
             grant.cancelled.set()
@@ -216,7 +231,7 @@ def session(connection, targets):
 
 _TEST_FAILURES = {
     "checkpoint_cancelled": ("worker", "The test was cancelled."),
-    "checkpoint_denied": ("validation", "Check the approved profile, administrator and target on the host."),
+    "checkpoint_denied": ("validation", "Check the saved profile, SAML method, customer and Site assignment."),
     "checkpoint_timeout": ("worker", "The Check Point worker timed out."),
     "checkpoint_auth_timeout": ("ike", "Sign-in expired. Start a new test to try again."),
     "checkpoint_auth_failed": ("ike", "Sign-in or IPsec authentication failed."),
@@ -318,7 +333,7 @@ def status(request: Request, run: str):
         return {"state": "FINISHED", "result": grant.result.model_dump(mode="json")}
     c = grant.connection
     return dict(state=grant.state(), customer=c.tenant_slug, profile=c.name,
-                deadline=grant.deadline(), provider="Microsoft Entra ID")
+                deadline=grant.deadline(), provider="SAML")
 
 
 @router.delete("/{run}/authentication")
@@ -331,6 +346,18 @@ def cancel(request: Request, run: str):
             grant.cancelled.set()
     elif grant and grant.state() not in ("COLLECTING", "VALIDATING_TUNNEL"):
         grant.cancelled.set()
+    return {"ok": True}
+
+
+@router.post("/{run}/authentication/ready")
+def viewer_ready(request: Request, run: str):
+    grant = lookup(request, run)
+    if not grant or request.headers.getlist("origin") != [os.environ.get("ATLAS_CHECKPOINT_ORIGIN")]:
+        raise AtlasError(403, "authentication_denied", "Access denied")
+    with lock:
+        if not grant.attached or grant.state() != "AUTHENTICATING":
+            raise AtlasError(409, "viewer_not_connected", "Connect the authentication viewer first")
+        grant.operator_ready.set()
     return {"ok": True}
 
 
@@ -392,25 +419,31 @@ async def view(ws: WebSocket, run: str):
 
 @router.post("/checkpoint/discover")
 def approved_method(request: Request, profile: str, tenant: int, gateway: str, port: int = 443):
-    """Return only the customer-approved method if advertised by the gateway."""
+    """Discover SAML methods before the customer profile is saved."""
     user = identity(request)
     origin = os.environ.get("ATLAS_CHECKPOINT_ORIGIN")
     if not user or not origin or request.headers.get("origin") != origin:
         raise AtlasError(403, "authentication_denied", "Access denied")
+    from atlas.vpn.service import VPNRegistryError
+    try:
+        request.app.state.dependencies.vpn._tenant(tenant)
+    except VPNRegistryError as exc:
+        raise AtlasError(exc.status_code, exc.code, "Customer validation failed") from None
     try:
         with socket.socket(socket.AF_UNIX) as control:
             control.settimeout(45)
             control.connect(str(ROOT / "control"))
             control.sendall((json.dumps(dict(profile=profile, tenant=tenant, gateway=gateway,
                 admin=user[0], port=port, discover=True)) + "\n").encode())
-            method = control.makefile("rb").readline(150).decode().strip()
-            if re.fullmatch(r"vpn_[a-zA-Z0-9_-]{1,120}", method):
-                return {"method": method}
-    except OSError:
+            result = json.loads(control.makefile("rb").readline(16384))
+            methods = result.get("methods", [])
+            if methods and len(methods) <= 64 and all(re.fullmatch(r"vpn_[a-zA-Z0-9_-]{1,120}", value) for value in methods):
+                return {"methods": methods}
+    except (OSError, ValueError, TypeError):
         pass
     raise AtlasError(409, "checkpoint_method_unavailable", "No approved method available")
 
 
 @router.get("/checkpoint/enabled")
 def enabled():
-    return {"enabled": bool(os.environ.get("ATLAS_CHECKPOINT_ORIGIN"))}
+    return {"enabled": bool(os.environ.get("ATLAS_CHECKPOINT_ORIGIN")) and (ROOT / "control").is_socket()}

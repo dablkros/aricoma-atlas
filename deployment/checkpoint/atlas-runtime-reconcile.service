@@ -1,0 +1,14 @@
+[Unit]
+Description=Reconcile abandoned Atlas VPN sessions
+After=docker.service
+Requires=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/atlas-checkpoint/venv/bin/python -I /usr/local/lib/atlas-checkpoint/broker.py cleanup
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/atlas-checkpoint
+PrivateTmp=yes
+RuntimeMaxSec=120

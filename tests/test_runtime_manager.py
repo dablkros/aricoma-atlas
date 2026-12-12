@@ -1,0 +1,163 @@
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+DIRECTORY = ROOT / 'deployment/checkpoint'
+
+
+def module(name):
+    spec = importlib.util.spec_from_file_location('checkpoint_' + name, DIRECTORY / (name + '.py'))
+    value = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = value
+    spec.loader.exec_module(value)
+    return value
+
+
+class RuntimeManagerTests(unittest.TestCase):
+    def test_existing_registry_migrates_atomically(self):
+        import sqlite3
+        from atlas.vpn.store import SQLiteVPNConnectionStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = SQLiteVPNConnectionStore(Path(directory) / "registry.db")
+            with store.database() as db:
+                db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_login")
+                db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_auth_hosts")
+                db.execute("DELETE FROM vpn_registry_migrations WHERE version=2")
+                db.execute("CREATE TRIGGER refuse BEFORE INSERT ON vpn_registry_migrations "
+                           "BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+            with sqlite3.connect(store.path) as db:
+                with self.assertRaises(sqlite3.IntegrityError), db:
+                    store._migrate(db)
+                names = {row[1] for row in db.execute("PRAGMA table_info(vpn_connections)")}
+                self.assertNotIn("checkpoint_login", names)
+                db.execute("DROP TRIGGER refuse")
+            db.close()
+            with store.database() as db:
+                self.assertEqual(db.execute("SELECT max(version) FROM vpn_registry_migrations").fetchone()[0], 2)
+
+    def test_api_rejects_docker_fields_and_ambiguous_operations(self):
+        Request = module('request').Request
+        raw = dict(profile='example', tenant=1, admin='admin', gateway='vpn.example.org', port=443, discover=True)
+        self.assertTrue(Request.parse(raw).discover)
+        for extra in ({'image': 'evil'}, {'command': 'sh'}, {'mounts': ['/']},
+                      {'cap_add': ['SYS_ADMIN']}, {'network': 'host'}, {'targets': ['10.0.0.1']}):
+            with self.assertRaises(ValueError):
+                Request.parse(dict(raw, **extra))
+        for field, value in [('tenant', True), ('port', True), ('profile', '../escape'),
+                             ('gateway', '127.0.0.1'), ('discover', 'true')]:
+            with self.assertRaises(ValueError):
+                Request.parse(dict(raw, **{field: value}))
+
+    def test_sdk_uses_fixed_templates_and_private_namespace(self):
+        runtime = module('runtime')
+        key = 'a' * 32
+        client = Mock()
+        client.images.get.return_value.id = 'sha256:fixture'
+        worker = client.containers.get.return_value
+        worker.id = 'b' * 64
+        worker.status = 'running'
+        worker.attrs = {'Config': {'Labels': {runtime.MANAGED: key, runtime.SESSION: key, runtime.COMPONENT: 'worker'}}}
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / key
+            (folder / 'browser').mkdir(parents=True)
+            (folder / 'collector').mkdir()
+            (folder / 'policy').write_text(json.dumps({'gateway': 'vpn.example.org', 'gateway_address': '8.8.8.8'}))
+            manager = runtime.Runtime(client, Path(directory))
+            for role in ('worker', 'browser', 'collector'):
+                manager.launch(role, key)
+                args = client.containers.create.call_args
+                self.assertEqual(args.args, ('sha256:fixture',))
+                options = args.kwargs
+                self.assertNotIn('ports', options)
+                self.assertNotIn('privileged', options)
+                self.assertEqual(options['cap_drop'], ['ALL'])
+                if role != 'worker':
+                    self.assertNotIn('cap_add', options)
+                    self.assertEqual(options['network_mode'], 'container:' + worker.id)
+                    self.assertNotIn('docker.sock', str(options))
+            self.assertEqual(client.containers.create.return_value.start.call_count, 3)
+            client.containers.run.assert_not_called()
+            worker.attrs['Config']['Labels'][runtime.SESSION] = 'c' * 32
+            with self.assertRaises(ValueError):
+                manager.launch('collector', key)
+
+    def test_missing_image_cannot_trigger_pull(self):
+        from docker.errors import ImageNotFound
+        runtime = module('runtime')
+        client = Mock()
+        client.images.get.side_effect = ImageNotFound('missing')
+        with tempfile.TemporaryDirectory() as directory:
+            key = 'b' * 32
+            (Path(directory) / key).mkdir()
+            with self.assertRaises(ImageNotFound):
+                runtime.Runtime(client, directory).launch('worker', key)
+        client.images.pull.assert_not_called()
+        client.networks.create.assert_not_called()
+        client.containers.run.assert_not_called()
+
+    def test_cleanup_order_and_ownership(self):
+        runtime = module('runtime')
+        client = Mock()
+        key = 'a' * 32
+        manager = runtime.Runtime(client)
+        roles = []
+        for role in ('worker', 'collector', 'browser'):
+            container = Mock()
+            container.attrs = {'Config': {'Labels': manager.labels(key, role)}}
+            container.stop.side_effect = lambda *, timeout, role=role: roles.append(role)
+            roles.append(container)
+        containers = roles[:]
+        roles.clear()
+        unrelated = Mock(attrs={'Config': {'Labels': {}}})
+        client.containers.list.return_value = [*containers, unrelated]
+        network = Mock(attrs={'Labels': manager.labels(key, 'network')})
+        client.networks.list.return_value = [network]
+        manager.destroy(key)
+        self.assertEqual(roles, ['browser', 'collector', 'worker'])
+        unrelated.remove.assert_not_called()
+        network.remove.assert_called_once()
+
+    def test_profile_is_bound_to_tenant_and_saved_method(self):
+        import sqlite3
+        from types import SimpleNamespace
+        request_module = module('request')
+        profile = module('runtime_profile')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'registry.sqlite3'
+            with sqlite3.connect(path) as db:
+                db.execute('CREATE TABLE vpn_connections (connection_id, tenant_id, gateway_host, gateway_port, driver, administrative_status, checkpoint_login, checkpoint_auth_hosts, allowed_prefixes_json)')
+                db.execute('INSERT INTO vpn_connections VALUES (?,?,?,?,?,?,?,?,?)',
+                           ('example', 1, 'vpn.example.org', 443, 'checkpoint-snx', 'enabled',
+                            'vpn_saml', '["login.example.org"]', '["10.20.0.0/16"]'))
+            raw = dict(profile='example', tenant=1, admin='admin', gateway='vpn.example.org',
+                       port=443, targets=['10.20.1.1'], job='job-1')
+            with patch.object(profile, 'REGISTRY', path), patch.object(profile, 'addresses', return_value='8.8.8.8'), patch.dict(sys.modules, {'request': request_module}):
+                saved = profile.load_profile(request_module.Request.parse(raw))
+                self.assertEqual(saved['login'], 'vpn_saml')
+                self.assertEqual(set(saved['hosts']), {'vpn.example.org', 'login.example.org'})
+                for changed in ({'tenant': 2}, {'gateway': 'other.example.org'}, {'targets': ['10.30.0.1']}):
+                    with self.assertRaises(ValueError):
+                        profile.load_profile(request_module.Request.parse(dict(raw, **changed)))
+
+    def test_discovery_does_not_require_a_saved_profile(self):
+        profile = module('runtime_profile')
+        request = module('request').Request.parse(dict(profile='new', tenant=1, admin='admin',
+                                                     gateway='vpn.example.org', port=443, discover=True))
+        with patch.object(profile, 'addresses', return_value='8.8.8.8'):
+            result = profile.load_profile(request)
+        self.assertTrue(result['discovery'])
+        self.assertEqual(result['targets'], [])
+
+    def test_gateway_dns_rejects_mixed_public_and_private_answers(self):
+        profile = module('runtime_profile')
+        with patch.object(profile.socket, 'getaddrinfo', return_value=[
+            (None, None, None, None, ('8.8.8.8', 443)),
+            (None, None, None, None, ('127.0.0.1', 443)),
+        ]):
+            with self.assertRaises(ValueError):
+                profile.addresses('vpn.example.org')

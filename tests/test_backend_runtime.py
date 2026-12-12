@@ -499,7 +499,7 @@ class BackendRuntimeTests(unittest.TestCase):
             self.assertEqual(backend["networks"]["atlas_ui"]["aliases"], ["atlas-operations"])
             self.assertEqual(doc["networks"]["atlas_ui"]["name"], "atlas-operations-web")
             self.assertNotIn("atlas_ui", doc["services"]["vpn-worker"]["networks"])
-            self.assertNotIn("ATLAS_CHECKPOINT_ORIGIN", backend["environment"])
+            self.assertEqual(backend["environment"]["ATLAS_CHECKPOINT_ORIGIN"], urls["atlas"].rstrip("/"))
             self.assertEqual(backend["ports"], ["127.0.0.1:8081:8000"])
             marker.write_text("https://atlas.example.test")
             with self.assertRaisesRegex(ValueError, "checkpoint-origin"):

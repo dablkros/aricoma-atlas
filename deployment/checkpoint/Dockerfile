@@ -16,7 +16,7 @@ HEALTHCHECK --interval=5s CMD test -e /lease/filtered
 CMD ["python","-B","/app/worker.py"]
 
 FROM python:3.13.16-slim-bookworm AS browser
-RUN apt-get update && apt-get install -y --no-install-recommends chromium xvfb x11vnc socat ca-certificates fonts-liberation && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends chromium xvfb x11vnc socat xdotool ca-certificates fonts-liberation && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 12001 -d /tmp browser && mkdir -p /etc/chromium/policies/managed && ln -s /tmp/policy.json /etc/chromium/policies/managed/atlas.json
 COPY deployment/checkpoint/browser.py /app/browser.py
 USER 12001:12001
