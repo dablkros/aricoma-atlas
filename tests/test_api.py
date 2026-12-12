@@ -243,15 +243,15 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(brand_mark.headers["content-type"], "image/png")
         self.assertEqual(script.headers["Cache-Control"], "no-store")
         self.assertEqual(styles.headers["Cache-Control"], "no-store")
-        self.assertIn("/static/app.js?v=20261212-5", page.text)
-        self.assertIn("/static/auth-browser.js?v=20261212-3", page.text)
+        self.assertIn("/static/app.js?v=20261212-6", page.text)
+        self.assertIn("/static/auth-browser.js?v=20261212-4", page.text)
         self.assertNotIn('id="checkpoint-open"', page.text)
         self.assertNotIn('id="checkpoint-profile"', page.text)
         vpn_import = page.text.split('id="vpn-import-dialog"', 1)[1].split('</dialog>', 1)[0]
         self.assertIn('value="checkpoint-snx">Check Point Remote Access (SAML)', vpn_import)
         for field in ("gateway", "port", "method", "discover", "tenant", "vrf", "assign"):
             self.assertIn(f'id="vpn-import-{field}"', vpn_import)
-        self.assertIn("/static/styles.css?v=20261212-1", page.text)
+        self.assertIn("/static/styles.css?v=20261212-2", page.text)
         self.assertIn('/static/assets/aricoma-mark.png', page.text)
         self.assertIn('data-component="zabbix"', page.text)
         self.assertIn('data-component-link="zabbix"', page.text)

@@ -62,7 +62,9 @@ class Profile:
             parts = urlsplit(url)
         except ValueError:
             return False
-        return parts.scheme == "https" and parts.netloc in self.destinations
+        # Gateways can spell out the default TLS port in the IdP URL.
+        authority = parts.netloc.lower().removesuffix(":443")
+        return parts.scheme == "https" and authority in self.destinations
 
 
 @asynccontextmanager

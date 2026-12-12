@@ -34,13 +34,14 @@ class Adapter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await snx.discover(self.profile), ["vpn_multi", "vpn_test"])
 
     async def test_challenge(self):
-        url = "https://id.example.org/start"
+        self.assertTrue(self.profile.permits("https://id.example.org/start"))
+        url = "https://ID.example.org:443/start"
         self.child.stdout.readline.side_effect = [b"notice", url.encode()]
         self.assertEqual(await snx.challenge(self.child, self.profile), url)
 
     async def test_denied(self):
         for url in ("http://id.example.org", "https://id.example.org@evil.example",
-                    "https://id.example.org.evil.example", "https://id.example.org:8443",
+                    "https://id.example.org.evil.example", "https://id.example.org:8443", "https://id.example.org:443:443",
                     "https://id.example.org\\@evil.example"):
             self.child.stdout.readline.side_effect = [(url + "/private").encode()]
             with self.assertRaisesRegex(snx.CheckpointError, "^destination_denied$"):

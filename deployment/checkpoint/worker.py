@@ -90,6 +90,35 @@ def protect(config, targets):
                    check=True, text=True, timeout=4)
 
 
+async def prepare_sign_in(child, profile):
+    # Only fixed markers cross the lease boundary. Never persist URLs or engine text.
+    stage = "challenge_timeout"
+    try:
+        async with asyncio.timeout(25):
+            url = await challenge(child, profile)
+        stage = "callback_missing"
+        async with asyncio.timeout(3):
+            while not any(row.split()[1] == "0100007F:1E63" and row.split()[3] == "0A"
+                          for row in Path("/proc/net/tcp").read_text().splitlines()[1:]):
+                await asyncio.sleep(.05)
+        stage = "browser_handoff_failed"
+        async with asyncio.timeout(3):
+            _, writer = await asyncio.open_unix_connection(str(root / "browser/start"))
+            try:
+                writer.write(json.dumps(url).encode())
+                await writer.drain()
+            finally:
+                writer.close()
+        (root / "deadline").write_text(str(int(time.time()) + 119))
+    except CheckpointError as exc:
+        marker = "destination_denied" if str(exc) == "destination_denied" else "challenge_missing"
+        (root / marker).touch()
+        raise
+    except (OSError, TimeoutError):
+        (root / stage).touch()
+        raise
+
+
 async def run():
     config = json.loads((root / "policy").read_text())
     profile = Profile(config["gateway"], tuple(config["hosts"]) or (config["gateway"],), config.get("port", 443))
@@ -125,18 +154,7 @@ async def run():
         while not (root / "operator-ready").exists():
             await asyncio.sleep(.2)
     async with process(profile.command(config["login"]) + ["--no-dns=true"]) as child:
-        async with asyncio.timeout(25):
-            url = await challenge(child, profile)
-        async with asyncio.timeout(3):
-            while not any(row.split()[1] == "0100007F:1E63" and row.split()[3] == "0A"
-                          for row in Path("/proc/net/tcp").read_text().splitlines()[1:]):
-                await asyncio.sleep(.05)
-        (root / "deadline").write_text(str(int(time.time()) + 119))
-        _, writer = await asyncio.open_unix_connection(str(root / "browser/start"))
-        writer.write(json.dumps(url).encode())
-        await writer.drain()
-        writer.close()
-        del url
+        await prepare_sign_in(child, profile)
         async with asyncio.timeout(120):
             while child.returncode is None:
                 if (root / "browser/crash").exists():

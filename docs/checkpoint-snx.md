@@ -124,6 +124,13 @@ travel over a private Unix socket and stdin, without being written into policy
 files or passed in Chromium arguments. VNC, callback and relay ports are not
 published on the host.
 
+For Check Point **Test VPN**, Atlas opens a separate sign-in window on the
+operator's click. If pop-ups are blocked, it uses the embedded dialog. Keep
+the main tab open. Closing the sign-in window during authentication cancels
+the test. The browser window closes after authentication or shows the failure
+reason if startup failed. The SAML navigation and callback stay inside the
+isolated session. Collection runs continue to use the embedded dialog.
+
 The authentication viewport uses noVNC over the authenticated Atlas WSS
 connection. Operators do not need an SSH tunnel. The connectivity test checks
 TCP/22 only. Application-level SSH verification belongs to the existing

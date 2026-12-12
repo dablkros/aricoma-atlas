@@ -3977,6 +3977,7 @@ async function runVPNTest() {
     }
   }, 1000);
   const connectionId = elements.vpnTestConnection.value;
+  const signIn = checkpoint ? openAuthenticationWindow() : null;
   try {
     const requestBody = {
       device_id: Number(elements.vpnTestDevice.value),
@@ -3990,11 +3991,12 @@ async function runVPNTest() {
       );
     if (checkpoint) {
       if (!/^[a-f0-9]{32}$/.test(result.operation_id)) throw new Error("Missing test operation");
-      result = await watchAuthentication(result.operation_id, checkpointTestProgress);
+      result = await watchAuthentication(result.operation_id, checkpointTestProgress, signIn);
     }
     renderVPNConnectivityResult(result);
   } catch (error) {
     const safeMessage = error.safeMessage || "The VPN test could not be started.";
+    signIn?.fail(safeMessage);
     const errorCode = error.code || "request_failed";
     const requestReference = error.requestId ? ` Request ID: ${error.requestId}.` : "";
     elements.vpnTestResult.hidden = false;

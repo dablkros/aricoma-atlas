@@ -85,7 +85,14 @@ vm.runInContext(app.slice(start, end), context);
   vm.runInContext('updateVPNTestRun()', context);
   assert.equal(elements.vpnTestRun.disabled, false);
   let browser = false;
-  context.watchAuthentication = async (id, progress) => {
+  const popup = {};
+  const beforeTest = calls.length;
+  context.openAuthenticationWindow = () => {
+    assert.equal(calls.length, beforeTest);
+    return popup;
+  };
+  context.watchAuthentication = async (id, progress, signIn) => {
+    assert.equal(signIn, popup);
     assert.equal(id, 'a'.repeat(32));
     browser = true;
     progress('AUTH_REQUIRED', () => {});

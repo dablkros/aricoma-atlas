@@ -1464,3 +1464,27 @@ textarea[aria-invalid="true"] {
   .vpn-test-evidence { grid-template-columns: 1fr; }
   .vpn-test-otp-controls { grid-template-columns: 1fr; }
 }
+
+body.auth-window {
+  margin: 0;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  height: 100dvh;
+  min-height: 0;
+  background: var(--surface-muted);
+  color: var(--ink);
+}
+.auth-window header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .8rem 1.25rem;
+  background: white;
+  border-bottom: 1px solid var(--line);
+}
+.auth-window h1 { font-size: 1.1rem; margin: 0; overflow-wrap: anywhere; }
+.auth-window output, .auth-window footer { padding: .7rem 1.25rem; color: var(--ink-soft); }
+.auth-window output[role="alert"] { color: var(--danger); font-weight: 600; }
+.auth-window .viewport { min-width: 0; min-height: 0; background: #17194c; }
+.auth-window footer { grid-row: 4; font-size: .9rem; }

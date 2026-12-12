@@ -402,6 +402,26 @@ class InteractiveConnectivityTests(unittest.TestCase):
 
 
 class WorkerProbeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sign_in_failure_markers_do_not_contain_urls(self):
+        import runpy
+        import sys
+        from unittest.mock import AsyncMock
+        from atlas.vpn import checkpoint
+        with patch.dict(sys.modules, checkpoint=checkpoint):
+            prepare = runpy.run_path("deployment/checkpoint/worker.py")["prepare_sign_in"]
+        profile = checkpoint.Profile("vpn.example.org", ("id.example.org",))
+        for line, marker in [(b"", "challenge_missing"),
+                             (b"https://other.example.org/private", "destination_denied")]:
+            with tempfile.TemporaryDirectory() as directory:
+                prepare.__globals__["root"] = Path(directory)
+                child = AsyncMock()
+                child.stdout.readline.return_value = line
+                with self.assertRaises(checkpoint.CheckpointError):
+                    await prepare(child, profile)
+                self.assertEqual(list(Path(directory).iterdir()), [Path(directory) / marker])
+                self.assertEqual((Path(directory) / marker).read_bytes(), b"")
+
+
     async def test_probe_binds_office_ip_and_xfrm_before_connecting(self):
         import asyncio
         import runpy

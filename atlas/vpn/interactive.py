@@ -233,6 +233,11 @@ def session(connection, targets):
 
 
 _STARTUP_FAILURES = {
+    "challenge_missing": "checkpoint_challenge_missing",
+    "challenge_timeout": "checkpoint_challenge_timeout",
+    "destination_denied": "checkpoint_destination_denied",
+    "callback_missing": "checkpoint_callback_missing",
+    "browser_handoff_failed": "checkpoint_browser_handoff_failed",
     "browser/chromium_exited": "checkpoint_chromium_exited",
     "browser/Xvfb_exited": "checkpoint_display_failed",
     "browser/x11vnc_exited": "checkpoint_viewer_failed",
@@ -247,6 +252,11 @@ _STARTUP_FAILURES = {
 }
 
 _TEST_FAILURES = {
+    "checkpoint_challenge_missing": ("ike", "snx-rs returned no SAML sign-in URL. Check the selected login method and IPsec gateway."),
+    "checkpoint_challenge_timeout": ("ike", "Timed out waiting for the gateway to start SAML sign-in."),
+    "checkpoint_destination_denied": ("ike", "The sign-in URL did not match the approved HTTPS domains. Verify the identity provider and profile."),
+    "checkpoint_callback_missing": ("ike", "The VPN client did not start its local SAML callback listener."),
+    "checkpoint_browser_handoff_failed": ("worker", "The sign-in link could not be delivered to the isolated browser."),
     "checkpoint_chromium_exited": ("worker", "Chromium exited. Run the offline browser check on the Atlas host to verify sandbox support."),
     "checkpoint_browser_launch_failed": ("worker", "Docker could not launch the isolated browser. Check the Runtime Manager journal."),
     "checkpoint_display_failed": ("worker", "The virtual display stopped before sign-in completed."),
