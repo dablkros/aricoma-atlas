@@ -252,6 +252,10 @@ const elements = {
   vpnTestAddress: document.querySelector("#vpn-test-address"),
   vpnTestCleanup: document.querySelector("#vpn-test-cleanup"),
   vpnTestDetail: document.querySelector("#vpn-test-detail"),
+  vpnTestDomainReview: document.querySelector("#vpn-test-domain-review"),
+  vpnTestDomain: document.querySelector("#vpn-test-domain"),
+  vpnTestDomainAdd: document.querySelector("#vpn-test-domain-add"),
+  vpnTestDomainStatus: document.querySelector("#vpn-test-domain-status"),
   adminSessionButton: document.querySelector("#admin-session-button"),
   adminSessionIdentity: document.querySelector("#admin-session-identity"),
   adminLoginDialog: document.querySelector("#admin-login-dialog"),
@@ -3701,6 +3705,10 @@ elements.vpnAssignmentConfirm.addEventListener("change", () => {
 });
 
 function resetVPNTestResult() {
+  state.vpnDomainReview = null;
+  elements.vpnTestDomainReview.hidden = true;
+  elements.vpnTestDomain.value = "";
+  elements.vpnTestDomainStatus.textContent = "";
   elements.vpnTestResult.hidden = true;
   elements.vpnTestOTP.hidden = true;
   elements.vpnTestOTPCode.value = "";
@@ -3709,7 +3717,60 @@ function resetVPNTestResult() {
   elements.vpnTestStatus.textContent = "Unknown";
 }
 
+async function addVerifiedVPNDomain() {
+  const review = state.vpnDomainReview;
+  if (!review || state.vpnTestBusy || elements.vpnTestDomainAdd.disabled) return;
+  const name = elements.vpnTestDomain.value.trim().toLowerCase();
+  const status = elements.vpnTestDomainStatus;
+  if (!name.includes('.') || name.length > 253 || !/^[a-z]{2,63}$/.test(name.split('.').pop()) ||
+      !name.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+    status.textContent = "Enter one exact DNS name without a URL, IP address or wildcard.";
+    return;
+  }
+  const path = '/api/v1/vpn/connections/' + encodeURIComponent(review.id);
+  elements.vpnTestDomainAdd.disabled = true;
+  elements.vpnTestDomain.disabled = true;
+  status.textContent = "Checking the saved profile…";
+  try {
+    const profile = await apiRequest(path, {headers: operatorHeaders()});
+    if (state.vpnDomainReview !== review) return;
+    if (profile.connection_id !== review.id || profile.tenant_id !== review.tenant ||
+        profile.driver !== 'checkpoint-snx' || profile.auth_method !== 'interactive_saml') {
+      status.textContent = "The selected profile changed. Run the test again.";
+      return;
+    }
+    const hosts = profile.checkpoint_auth_hosts;
+    if (hosts.includes(name) || name === profile.gateway_host) {
+      status.textContent = "This domain is already approved for this profile.";
+      return;
+    }
+    if (hosts.length >= 64) {
+      status.textContent = "This profile already has 64 authentication domains.";
+      return;
+    }
+    await apiRequest(path, {method: 'PATCH', headers: operatorHeaders(),
+      body: {checkpoint_auth_hosts: [...hosts, name]}});
+    if (state.vpnDomainReview === review) {
+      elements.vpnTestDomain.value = "";
+      status.textContent = "Added " + name + " to " + review.id + ". Run Test VPN again.";
+    }
+  } catch (error) {
+    if (state.vpnDomainReview === review)
+      status.textContent = error.safeMessage || "Could not update the VPN profile.";
+  } finally {
+    elements.vpnTestDomainAdd.disabled = false;
+    elements.vpnTestDomain.disabled = false;
+  }
+}
+
+elements.vpnTestDomainAdd.addEventListener("click", addVerifiedVPNDomain);
+
 function renderVPNConnectivityResult(result) {
+  if (result.reason_code === "checkpoint_destination_denied" && result.disconnected &&
+      checkpointTestSelected() && result.connection_id === elements.vpnTestConnection.value) {
+    state.vpnDomainReview = {id: result.connection_id, tenant: Number(elements.vpnTestTenant.value)};
+    elements.vpnTestDomainReview.hidden = false;
+  }
   elements.vpnTestResult.hidden = false;
   elements.vpnTestStatus.textContent = result.status === "passed" ? "Passed" : "Failed";
   elements.vpnTestStatus.className = `status-pill ${result.status === "passed" ? "status-pill-healthy" : "status-pill-unhealthy"}`;

@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import stat
 import threading
 import time
 
@@ -20,6 +21,7 @@ from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from atlas.api.errors import AtlasError
 from atlas.api.operator_auth import SESSION_COOKIE, authenticated_principal
+from atlas.vpn.checkpoint import CheckpointError, hostname
 from atlas.vpn.models import VPNConnectivityTestResult, VPNMFATestState, public_gateway_ipv4
 from atlas.vpn.worker_client import InteractiveTestTarget
 from atlas.vpn.prophylaxis_client import VPNAnsibleBackend, VPNProphylaxisError
@@ -180,6 +182,18 @@ def _lease(grant, targets):
                 audit.info("checkpoint closed run=%s", grant.run)
 
 
+def _denied_host(folder):
+    # The worker is a separate trust boundary. Reject links, devices and oversized data.
+    try:
+        fd = os.open(folder / "destination_denied", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                return hostname(stream.read(254).decode("ascii"))
+    except (OSError, UnicodeError, CheckpointError):
+        pass
+    return None
+
+
 def _wait_ready(grant):
     end = time.monotonic() + 350
     while time.monotonic() < end:
@@ -236,6 +250,10 @@ _STARTUP_FAILURES = {
     "challenge_missing": "checkpoint_challenge_missing",
     "challenge_timeout": "checkpoint_challenge_timeout",
     "destination_denied": "checkpoint_destination_denied",
+    "destination_invalid": "checkpoint_destination_invalid",
+    "destination_scheme": "checkpoint_destination_scheme",
+    "destination_ip": "checkpoint_destination_ip",
+    "destination_port": "checkpoint_destination_port",
     "callback_missing": "checkpoint_callback_missing",
     "browser_handoff_failed": "checkpoint_browser_handoff_failed",
     "browser/chromium_exited": "checkpoint_chromium_exited",
@@ -254,7 +272,11 @@ _STARTUP_FAILURES = {
 _TEST_FAILURES = {
     "checkpoint_challenge_missing": ("ike", "snx-rs returned no SAML sign-in URL. Check the selected login method and IPsec gateway."),
     "checkpoint_challenge_timeout": ("ike", "Timed out waiting for the gateway to start SAML sign-in."),
-    "checkpoint_destination_denied": ("ike", "The sign-in URL did not match the approved HTTPS domains. Verify the identity provider and profile."),
+    "checkpoint_destination_denied": ("ike", "The HTTPS sign-in domain is outside the approved profile. Verify the identity provider before adding a domain."),
+    "checkpoint_destination_invalid": ("ike", "The gateway returned an invalid sign-in URL. Check the SAML login method and gateway configuration."),
+    "checkpoint_destination_scheme": ("ike", "The gateway returned a non-HTTPS sign-in URL. Check the SAML configuration on the gateway."),
+    "checkpoint_destination_ip": ("ike", "The sign-in URL uses a literal IP address. The gateway must supply a DNS name for HTTPS sign-in."),
+    "checkpoint_destination_port": ("ike", "The sign-in URL uses a port other than HTTPS 443. Check the identity provider configuration."),
     "checkpoint_callback_missing": ("ike", "The VPN client did not start its local SAML callback listener."),
     "checkpoint_browser_handoff_failed": ("worker", "The sign-in link could not be delivered to the isolated browser."),
     "checkpoint_chromium_exited": ("worker", "Chromium exited. Run the offline browser check on the Atlas host to verify sandbox support."),
@@ -283,12 +305,14 @@ def _run_test(grant: Grant, target: InteractiveTestTarget):
     address = None
     reachable = False
     reason = "checkpoint_failed"
+    denied_host = None
     try:
         with _lease(grant, (target.address,)):
             try:
                 _wait_ready(grant)
             finally:
                 # Read evidence before the broker removes the lease directory.
+                denied_host = _denied_host(grant.folder)
                 try:
                     address = str(IPv4Address((grant.folder / "address").read_text().strip()))
                 except (OSError, ValueError):
@@ -308,6 +332,8 @@ def _run_test(grant: Grant, target: InteractiveTestTarget):
     stage, message = _TEST_FAILURES[reason] if reason else (
         None, "IPsec, the Office Mode address, route and TCP port 22 were verified. No SSH login was attempted."
     )
+    if reason == "checkpoint_destination_denied" and denied_host:
+        message = f"Unapproved sign-in domain: {denied_host}"
     result = VPNConnectivityTestResult(
         connection_id=target.connection.connection_id, device_id=target.device_id,
         device_name=target.device_name, target_ip=target.address, target_port=22,

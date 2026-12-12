@@ -84,6 +84,16 @@ other authentication domains still require working DNS. A manual address stays
 fixed until updated. Set `checkpoint_gateway_ipv4` to `null` via the connection
 PATCH endpoint to restore DNS.
 
+## When the SAML destination is denied
+
+Test VPN reports only the unapproved DNS name for an otherwise valid HTTPS
+destination on port 443. Verify the name independently with the identity
+administrator. In the main Test VPN result enter the exact verified name,
+choose **Add verified domain**, and repeat the test. The update preserves
+the existing profile and site assignment. Never paste the SAML link.
+Malformed links, IP literals, other ports and non-HTTPS destinations require
+checking the gateway configuration. Adding a domain cannot fix those cases.
+
 ## Host API and ownership
 
 The Runtime Manager retains the existing lease protocol over

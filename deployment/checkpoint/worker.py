@@ -7,7 +7,7 @@ import socket
 import subprocess
 import time
 
-from checkpoint import CheckpointError, Profile, challenge, discover, process, hostname
+from checkpoint import CheckpointError, DestinationDenied, Profile, challenge, discover, process, hostname
 
 root = Path("/lease")
 
@@ -91,7 +91,7 @@ def protect(config, targets):
 
 
 async def prepare_sign_in(child, profile):
-    # Only fixed markers cross the lease boundary. Never persist URLs or engine text.
+    # Only fixed markers and a validated DNS name may cross the lease boundary.
     stage = "challenge_timeout"
     try:
         async with asyncio.timeout(25):
@@ -110,9 +110,13 @@ async def prepare_sign_in(child, profile):
             finally:
                 writer.close()
         (root / "deadline").write_text(str(int(time.time()) + 119))
-    except CheckpointError as exc:
-        marker = "destination_denied" if str(exc) == "destination_denied" else "challenge_missing"
-        (root / marker).touch()
+    except DestinationDenied as exc:
+        with (root / exc.marker).open("x", encoding="ascii") as marker:
+            if exc.host:
+                marker.write(hostname(exc.host))
+        raise
+    except CheckpointError:
+        (root / "challenge_missing").touch()
         raise
     except (OSError, TimeoutError):
         (root / stage).touch()

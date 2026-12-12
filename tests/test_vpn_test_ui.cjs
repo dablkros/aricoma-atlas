@@ -15,7 +15,7 @@ class Element {
   close() { this.open = false; }
 }
 
-const ids = ['PortHelp','Cancel','OTP','OTPCode','OTPSubmit','Open','Dialog','Close','Tenant','Connection','Site','Device','Port','Run','Message',
+const ids = ['DomainReview','Domain','DomainStatus','DomainAdd','PortHelp','Cancel','OTP','OTPCode','OTPSubmit','Open','Dialog','Close','Tenant','Connection','Site','Device','Port','Run','Message',
   'Activity','ActivityTitle','ActivityDetail','Result','ResultTitle','Status','Tunnel','Target','Address','Cleanup','Detail'];
 const elements = {};
 for (const id of ids) elements['vpnTest' + id] = new Element();
@@ -116,5 +116,28 @@ vm.runInContext(app.slice(start, end), context);
   assert.equal(elements.vpnTestCancel.hidden, true);
   assert.equal(elements.vpnTestPort.disabled, true);
   assert.equal(calls.filter(([url]) => url.endsWith('/test')).length, 2);
+  context.denial = {connection_id:'customer-vpn', reason_code:'checkpoint_destination_denied',
+    message:'Unapproved sign-in domain: login.example.org', disconnected:true, duration_ms:4300};
+  vm.runInContext('renderVPNConnectivityResult(denial)', context);
+  assert.equal(elements.vpnTestDomainReview.hidden, false);
+  assert.equal(elements.vpnTestDomain.value, '');
+  const updates = [];
+  context.apiRequest = async (url, opts) => {
+    assert.equal(url, '/api/v1/vpn/connections/customer-vpn');
+    updates.push(opts);
+    return {tenant_id:1,connection_id:'customer-vpn',driver:'checkpoint-snx',
+      auth_method:'interactive_saml',checkpoint_auth_hosts:['id.example.org']};
+  };
+  elements.vpnTestDomain.value = '*.example.org';
+  await vm.runInContext('addVerifiedVPNDomain()', context);
+  assert.equal(updates.length, 0);
+  elements.vpnTestDomain.value = 'LOGIN.example.org';
+  await vm.runInContext('addVerifiedVPNDomain()', context);
+  assert.equal(updates.length, 2);
+  assert.equal(updates[1].method, 'PATCH');
+  assert.deepEqual(JSON.parse(JSON.stringify(updates[1].body)),
+    {checkpoint_auth_hosts:['id.example.org','login.example.org']});
+  vm.runInContext('resetVPNTestResult()', context);
+  assert.equal(elements.vpnTestDomainReview.hidden, true);
   console.log('VPN test picker, progress, result and cleanup UI passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

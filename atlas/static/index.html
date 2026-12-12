@@ -7,7 +7,7 @@
     <title>Aricoma Atlas — Operations</title>
     <link rel="stylesheet" href="/static/styles.css?v=20261212-2">
     <script src="/static/auth-browser.js?v=20261212-4" defer></script>
-    <script src="/static/app.js?v=20261212-6" defer></script>
+    <script src="/static/app.js?v=20261213-1" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
@@ -799,6 +799,15 @@
             <div><dt>Cleanup</dt><dd id="vpn-test-cleanup">Not checked</dd></div>
           </dl>
           <p id="vpn-test-detail" class="operator-result"></p>
+          <div id="vpn-test-domain-review" hidden>
+            <p>Verify the domain with the customer’s identity administrator before adding it. A gateway redirect alone does not establish trust.</p>
+            <div class="field-group">
+              <label for="vpn-test-domain">Verified sign-in domain for this profile</label>
+              <input id="vpn-test-domain" maxlength="253" placeholder="login.example.org" autocomplete="off" spellcheck="false">
+            </div>
+            <button type="button" class="button button-secondary" id="vpn-test-domain-add">Add verified domain</button>
+            <p id="vpn-test-domain-status" role="status"></p>
+          </div>
         </section>
         <div class="dialog-actions"><button id="vpn-test-cancel" class="button button-secondary" type="button" hidden>Cancel test</button><button id="vpn-test-run" class="button button-primary" type="button" disabled>Connect, test and disconnect</button></div>
       </div>

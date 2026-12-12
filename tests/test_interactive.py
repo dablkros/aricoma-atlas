@@ -350,7 +350,10 @@ class InteractiveConnectivityTests(unittest.TestCase):
                         (folder / "authenticated").touch()
                         with self.assertRaises(WebSocketDisconnect):
                             ws.receive_bytes()
-        if outcome == "cancel":
+        if outcome == "domain":
+            (folder / "destination_denied").write_text("id.example.org")
+            (folder / "failed").touch()
+        elif outcome == "cancel":
             self.assertEqual(self.client.delete(path).status_code, 200)
         elif outcome == "timeout":
             (folder / "deadline").write_text("1")
@@ -385,6 +388,11 @@ class InteractiveConnectivityTests(unittest.TestCase):
         self.assertEqual(result["target_ip"], "192.168.1.10")
         self.assertEqual(result["assigned_address"], "192.0.2.15")
 
+    def test_domain_reaches_test_result_after_cleanup(self):
+        result = self.exercise("domain")
+        self.assertEqual(result["reason_code"], "checkpoint_destination_denied")
+        self.assertEqual(result["message"], "Unapproved sign-in domain: id.example.org")
+
     def test_missing_cleanup_ack_never_passes(self):
         self.assertEqual(self.exercise("cleanup")["failure_stage"], "cleanup")
 
@@ -411,7 +419,11 @@ class WorkerProbeTests(unittest.IsolatedAsyncioTestCase):
             prepare = runpy.run_path("deployment/checkpoint/worker.py")["prepare_sign_in"]
         profile = checkpoint.Profile("vpn.example.org", ("id.example.org",))
         for line, marker in [(b"", "challenge_missing"),
-                             (b"https://other.example.org/private", "destination_denied")]:
+                             (b"https://other.example.org/private?token=secret", "destination_denied"),
+                             (b"https://user:secret@other.example.org/", "destination_invalid"),
+                             (b"https://192.0.2.1/login", "destination_ip"),
+                             (b"http://other.example.org/login", "destination_scheme"),
+                             (b"https://other.example.org:8443/login", "destination_port")]:
             with tempfile.TemporaryDirectory() as directory:
                 prepare.__globals__["root"] = Path(directory)
                 child = AsyncMock()
@@ -419,7 +431,20 @@ class WorkerProbeTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(checkpoint.CheckpointError):
                     await prepare(child, profile)
                 self.assertEqual(list(Path(directory).iterdir()), [Path(directory) / marker])
-                self.assertEqual((Path(directory) / marker).read_bytes(), b"")
+                expected = "other.example.org" if marker == "destination_denied" else None
+                self.assertEqual((Path(directory) / marker).read_bytes(), (expected or "").encode())
+                self.assertEqual(auth._denied_host(Path(directory)), expected)
+
+    async def test_invalid_worker_diagnostics_are_hidden(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "destination_denied"
+            for value in (b"example.org/path", b"secret@example.org", b"example.org?token",
+                          b"example.org\n", b"\xff", b"x." * 130 + b"org"):
+                marker.write_bytes(value)
+                self.assertIsNone(auth._denied_host(marker.parent))
+            marker.unlink()
+            marker.symlink_to("missing")
+            self.assertIsNone(auth._denied_host(marker.parent))
 
 
     async def test_probe_binds_office_ip_and_xfrm_before_connecting(self):

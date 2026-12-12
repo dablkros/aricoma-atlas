@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from ipaddress import ip_address
 import re
 import signal
 from urllib.parse import urlsplit
@@ -16,6 +17,13 @@ METADATA = "/etc/atlas/snx-linux.json"
 
 class CheckpointError(Exception):
     """Only stable error codes may cross the worker boundary."""
+
+
+class DestinationDenied(CheckpointError):
+    def __init__(self, marker, host=None):
+        super().__init__("destination_denied")
+        self.marker = marker
+        self.host = host
 
 
 def hostname(value):
@@ -55,16 +63,41 @@ class Profile:
             args.extend(["-o", login, "--tunnel-type", "ipsec"])
         return args
 
-    def permits(self, url):
+    def validate_destination(self, url):
         if not url.isascii() or any(ord(c) <= 32 or ord(c) == 127 or c == "\\" for c in url):
-            return False
+            raise DestinationDenied("destination_invalid")
         try:
             parts = urlsplit(url)
+            port = parts.port
         except ValueError:
+            raise DestinationDenied("destination_invalid") from None
+        if not parts.hostname or parts.username is not None:
+            raise DestinationDenied("destination_invalid")
+        if parts.scheme != "https":
+            raise DestinationDenied("destination_scheme")
+        if port not in (None, 443):
+            raise DestinationDenied("destination_port")
+        try:
+            ip_address(parts.hostname)
+        except ValueError:
+            pass
+        else:
+            raise DestinationDenied("destination_ip")
+        try:
+            host = hostname(parts.hostname)
+        except CheckpointError:
+            raise DestinationDenied("destination_invalid") from None
+        if parts.netloc.lower() not in (host, host + ":443"):
+            raise DestinationDenied("destination_invalid")
+        if host not in self.destinations:
+            raise DestinationDenied("destination_denied", host)
+
+    def permits(self, url):
+        try:
+            self.validate_destination(url)
+        except DestinationDenied:
             return False
-        # Gateways can spell out the default TLS port in the IdP URL.
-        authority = parts.netloc.lower().removesuffix(":443")
-        return parts.scheme == "https" and authority in self.destinations
+        return True
 
 
 @asynccontextmanager
@@ -122,8 +155,7 @@ async def discover(profile):
 
 async def challenge(child, profile):
     async for line in output(child):
-        if profile.permits(line):
-            return line
         if "://" in line:
-            raise CheckpointError("destination_denied")
+            profile.validate_destination(line)
+            return line
     raise CheckpointError("challenge_missing")
