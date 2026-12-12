@@ -3,6 +3,7 @@ import ipaddress
 import json
 from pathlib import Path
 import re
+import socket
 import subprocess
 import time
 
@@ -41,6 +42,30 @@ def ready(targets):
             and directions == {"in", "out"}
             and all(json.loads(ip("-j", "route", "get", t))[0]["dev"] == "snx-xfrm"
                     for t in targets))
+
+
+def office_address():
+    links = json.loads(ip("-j", "-4", "addr", "show", "dev", "snx-xfrm"))
+    for entry in links[0]["addr_info"]:
+        if entry["family"] == "inet" and entry["scope"] == "global":
+            address = ipaddress.IPv4Address(entry["local"])
+            if not (address.is_unspecified or address.is_loopback or address.is_multicast):
+                return str(address)
+    raise ValueError("office_address_missing")
+
+
+async def probe_target(target, address):
+    # A disappearing XFRM route must never send a management probe via eth0.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"snx-xfrm\0")
+        probe.bind((address, 0))
+        probe.setblocking(False)
+        try:
+            async with asyncio.timeout(6):
+                await asyncio.get_running_loop().sock_connect(probe, (target, 22))
+        except (ConnectionRefusedError, TimeoutError):
+            (root / "target_failed").touch()
+            raise
 
 
 def protect(config, targets):
@@ -111,8 +136,11 @@ async def run():
                 await asyncio.sleep(.4)
             if child.returncode is not None:
                 raise ValueError()
-            _, probe = await asyncio.open_connection(targets[0], 22)
-            probe.close()
+        address = office_address()
+        (root / "address").write_text(address)
+        await probe_target(targets[0], address)
+        if child.returncode is not None or not ready(targets) or office_address() != address:
+            raise ValueError()
         (root / "validated").touch()
         while child.returncode is None and ready(targets):
             await asyncio.sleep(1)

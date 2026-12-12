@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from ipaddress import IPv4Address
 from pathlib import Path
 import logging
 import re
 
 import requests
 
-from atlas.vpn.models import VPNConnectivityTestResult, VPNMFATestState
-from atlas.vpn.service import VPNRegistryError
+from atlas.vpn.models import VPNConnectionRecord, VPNConnectivityTestResult, VPNMFATestState
 
 
 logger = logging.getLogger("atlas.vpn.worker_client")
@@ -158,6 +159,16 @@ class VPNWorkerClient:
         )
 
 
+@dataclass(frozen=True)
+class InteractiveTestTarget:
+    """NetBox-authorized target for the browser flow, never a static worker payload."""
+
+    connection: VPNConnectionRecord
+    device_id: int
+    device_name: str | None
+    address: str
+
+
 class VPNConnectivityTestService:
     """Validate NetBox ownership/mapping before asking the privileged worker."""
 
@@ -173,14 +184,20 @@ class VPNConnectivityTestService:
             "external_mfa_otp": "otp",
         }.get(auth_method, "none")
 
+    def _resolve(self, connection, device_id):
+        resolved = self.registry.resolve_device(device_id, expected_tenant=connection.tenant_id)
+        if (resolved.get("resolution_status") != "resolved"
+                or resolved.get("connection_id") != connection.connection_id):
+            raise VPNWorkerError("vpn_test_target_not_assigned", 409)
+        return resolved
+
     def _payload(
         self,
-        connection_id: str,
+        connection: VPNConnectionRecord,
         *,
         device_id: int,
         target_port: int,
     ) -> tuple[dict, dict]:
-        connection = self.registry.get(connection_id)
         if connection.administrative_status == "disabled":
             raise VPNWorkerError("connection_disabled", 409)
         supported = {
@@ -190,14 +207,7 @@ class VPNConnectivityTestService:
         }
         if (connection.driver, connection.protocol) not in supported:
             raise VPNWorkerError("vpn_driver_not_testable", 409)
-        try:
-            resolved = self.registry.resolve_device(
-                device_id, expected_tenant=connection.tenant_id,
-            )
-        except VPNRegistryError:
-            raise
-        if resolved.get("resolution_status") != "resolved" or resolved.get("connection_id") != connection_id:
-            raise VPNWorkerError("vpn_test_target_not_assigned", 409)
+        resolved = self._resolve(connection, device_id)
         mfa_mode = self._mfa_mode(connection.auth_method)
         payload = {
             "connection_id": connection.connection_id,
@@ -221,9 +231,28 @@ class VPNConnectivityTestService:
         device_id: int,
         target_port: int,
         request_id: str | None = None,
-    ) -> VPNConnectivityTestResult:
+    ) -> VPNConnectivityTestResult | InteractiveTestTarget:
+        connection = self.registry.get(connection_id)
+        if connection.driver == "checkpoint-snx":
+            if connection.administrative_status != "enabled":
+                raise VPNWorkerError("connection_disabled", 409)
+            if (connection.protocol != "ipsec" or connection.vendor != "checkpoint"
+                    or connection.auth_method != "interactive_saml"):
+                raise VPNWorkerError("vpn_driver_not_testable", 409)
+            if target_port != 22:
+                raise VPNWorkerError("checkpoint_port_unsupported", 422)
+            resolved = self._resolve(connection, device_id)
+            if (resolved.get("connection_source") != "site"
+                    or resolved.get("vrf_id") != connection.management_vrf_id
+                    or resolved.get("tenant_id") != connection.tenant_id):
+                raise VPNWorkerError("vpn_test_target_not_assigned", 409)
+            try:
+                address = str(IPv4Address(resolved["management_ip"]))
+            except (KeyError, ValueError):
+                raise VPNWorkerError("checkpoint_ipv4_required", 422) from None
+            return InteractiveTestTarget(connection, device_id, resolved.get("device_name"), address)
         payload, resolved = self._payload(
-            connection_id, device_id=device_id, target_port=target_port,
+            connection, device_id=device_id, target_port=target_port,
         )
         result = self.worker.test(payload, request_id=request_id)
         result.update({
@@ -247,7 +276,7 @@ class VPNConnectivityTestService:
         request_id: str | None = None,
     ) -> VPNMFATestState:
         payload, _resolved = self._payload(
-            connection_id, device_id=device_id, target_port=target_port,
+            self.registry.get(connection_id), device_id=device_id, target_port=target_port,
         )
         if not payload["external_mfa"] or payload["driver"] != "strongswan":
             raise VPNWorkerError("vpn_mfa_not_configured", 409)
@@ -270,7 +299,7 @@ class VPNConnectivityTestService:
         request_id: str | None = None,
     ) -> VPNMFATestState:
         _payload, resolved = self._payload(
-            connection_id, device_id=device_id, target_port=target_port,
+            self.registry.get(connection_id), device_id=device_id, target_port=target_port,
         )
         data = self.worker.mfa_status(operation_id, request_id=request_id)
         result = data.get("result") if isinstance(data, dict) else None
@@ -298,7 +327,7 @@ class VPNConnectivityTestService:
         request_id: str | None = None,
     ) -> VPNMFATestState:
         payload, _resolved = self._payload(
-            connection_id, device_id=device_id, target_port=target_port,
+            self.registry.get(connection_id), device_id=device_id, target_port=target_port,
         )
         if not payload["external_mfa"] or payload["driver"] != "strongswan":
             raise VPNWorkerError("vpn_mfa_not_configured", 409)

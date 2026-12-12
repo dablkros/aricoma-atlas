@@ -234,6 +234,8 @@ const elements = {
   vpnTestSite: document.querySelector("#vpn-test-site"),
   vpnTestDevice: document.querySelector("#vpn-test-device"),
   vpnTestPort: document.querySelector("#vpn-test-port"),
+  vpnTestPortHelp: document.querySelector("#vpn-test-port-help"),
+  vpnTestCancel: document.querySelector("#vpn-test-cancel"),
   vpnTestRun: document.querySelector("#vpn-test-run"),
   vpnTestMessage: document.querySelector("#vpn-test-message"),
   vpnTestActivity: document.querySelector("#vpn-test-activity"),
@@ -1084,6 +1086,7 @@ function renderVPNAssignmentOptions() {
 
 async function openVPNAssignment({ tenantId = null, connectionId = null } = {}) {
   if (!requireOperatorToken()) return;
+  if (connectionId) elements.vpnAssignmentTargetType.value = "site";
   elements.vpnAssignmentDialog.showModal();
   elements.vpnAssignmentOpen.disabled = true;
   resetVPNAssignmentPlan();
@@ -3079,6 +3082,20 @@ const vpnImport = {
   activityDetail: document.querySelector('#vpn-import-activity-detail'),
   file: document.querySelector('#vpn-import-file'),
   format: document.querySelector('#vpn-import-format'),
+  fileGroup: document.querySelector('#vpn-import-file-group'),
+  profileGroup: document.querySelector('#vpn-import-profile-group'),
+  gatewayGroup: document.querySelector('#vpn-import-gateway-group'),
+  portGroup: document.querySelector('#vpn-import-port-group'),
+  gateway: document.querySelector('#vpn-import-gateway'),
+  port: document.querySelector('#vpn-import-port'),
+  login: document.querySelector('#vpn-import-login'),
+  saml: document.querySelector('#vpn-import-saml'),
+  method: document.querySelector('#vpn-import-method'),
+  discover: document.querySelector('#vpn-import-discover'),
+  detailsHint: document.querySelector('#vpn-import-details-hint'),
+  nameLabel: document.querySelector('#vpn-import-name-label'),
+  replaceRow: document.querySelector('#vpn-import-replace-row'),
+  discoveredMethod: null,
   profile: document.querySelector('#vpn-import-profile'),
   exportPassword: document.querySelector('#vpn-import-export-password'),
   exportPasswordGroup: document.querySelector('#vpn-import-export-password-group'),
@@ -3116,7 +3133,7 @@ function setVPNImportBusy(title = '', detail = '') {
   vpnImport.busy = Boolean(title);
   vpnImport.fields.disabled = vpnImport.busy;
   vpnImport.close.disabled = vpnImport.busy;
-  vpnImport.planButton.disabled = vpnImport.busy;
+  vpnImport.planButton.disabled = vpnImport.busy || (isCheckpointImport() && !vpnImport.method.value);
   vpnImport.apply.disabled = vpnImport.busy || !vpnImport.plan?.apply_allowed;
   vpnImport.activity.hidden = !vpnImport.busy;
   vpnImport.dialog.setAttribute('aria-busy', String(vpnImport.busy));
@@ -3127,11 +3144,13 @@ function setVPNImportBusy(title = '', detail = '') {
 }
 
 function suggestVPNConnectionDetails() {
-  const name = vpnImport.profile.value;
+  const name = isCheckpointImport() ? vpnImport.name.value.trim() : vpnImport.profile.value;
   if (!name) return;
   const id = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 100).replace(/-+$/g, '');
-  for (const [field, suggestion] of [[vpnImport.id, id], [vpnImport.name, name]]) {
+  const suggestions = [[vpnImport.id, id]];
+  if (!isCheckpointImport()) suggestions.push([vpnImport.name, name]);
+  for (const [field, suggestion] of suggestions) {
     if (!field.value || field.value === field.dataset.generated) {
       field.value = suggestion;
       field.dataset.generated = suggestion;
@@ -3148,14 +3167,46 @@ function vpnImportFieldError(field, message) {
   return false;
 }
 
-function validateVPNImport() {
+function isCheckpointImport() {
+  return vpnImport.format.value === 'checkpoint-snx';
+}
+
+function resetCheckpointMethod() {
+  vpnImport.discoveredMethod = null;
+  vpnImport.method.replaceChildren(new Option('Discover methods first', ''));
+  vpnImport.method.disabled = true;
+  if (isCheckpointImport()) vpnImport.planButton.disabled = true;
+}
+
+function checkpointImportError() {
+  if (location.protocol !== 'https:') return 'Check Point requires the Atlas HTTPS address.';
+  if (!state.authenticated) return 'Sign in as an Atlas administrator to configure Check Point.';
+  return '';
+}
+
+function validateVPNImport(discovery = false) {
   const payload = vpnImportPayload();
-  if (!vpnImport.data) return vpnImportFieldError(vpnImport.file, 'Choose a VPN profile file.');
-  if (!payload.profile_name) return vpnImportFieldError(vpnImport.profile, 'Select a VPN profile from the file.');
+  if (isCheckpointImport()) {
+    const error = checkpointImportError();
+    if (error) return vpnImportFieldError(vpnImport.format, error);
+    const host = payload.gateway_host;
+    if (host.length > 253 || !/^[a-z]{2,63}$/.test(host.split('.').pop()) || !host.includes('.') ||
+        !host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
+      return vpnImportFieldError(vpnImport.gateway, 'Enter a gateway DNS name without a protocol, port or path.');
+    if (!Number.isInteger(payload.gateway_port) || payload.gateway_port < 1 || payload.gateway_port > 65535)
+      return vpnImportFieldError(vpnImport.port, 'Enter a port between 1 and 65535.');
+    if (!discovery && (!vpnImport.discoveredMethod || vpnImport.method.value !== vpnImport.discoveredMethod))
+      return vpnImportFieldError(vpnImport.method, 'Select the approved authentication method.');
+  } else {
+    if (!vpnImport.data) return vpnImportFieldError(vpnImport.file, 'Choose a VPN profile file.');
+    if (!payload.profile_name) return vpnImportFieldError(vpnImport.profile, 'Select a VPN profile from the file.');
+  }
   if (!payload.tenant_id) return vpnImportFieldError(vpnImport.tenant, 'Select a customer.');
   if (!payload.management_vrf_id) return vpnImportFieldError(vpnImport.vrf, 'Select the customer’s management VRF.');
-  if (!payload.username) return vpnImportFieldError(vpnImport.username, 'Enter the VPN username.');
-  if (!payload.password) return vpnImportFieldError(vpnImport.password, 'Enter the VPN password.');
+  if (!isCheckpointImport()) {
+    if (!payload.username) return vpnImportFieldError(vpnImport.username, 'Enter the VPN username.');
+    if (!payload.password) return vpnImportFieldError(vpnImport.password, 'Enter the VPN password.');
+  }
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(payload.connection_id) || payload.connection_id.length > 100)
     return vpnImportFieldError(vpnImport.id, 'Connection ID may contain only lowercase letters, numbers and single hyphens.');
   if (!payload.name || payload.name.length > 200) return vpnImportFieldError(vpnImport.name, 'Enter a connection name of up to 200 characters.');
@@ -3188,6 +3239,9 @@ async function openVPNImport() {
   vpnImport.dialog.showModal();
   vpnImport.assign.hidden = true;
   vpnImport.lastSaved = null;
+  vpnImport.options = null;
+  vpnImport.tenant.replaceChildren(new Option('Select a customer', ''));
+  renderVPNImportVrfs();
   setVPNImportBusy('Loading customers', 'Atlas is loading customers and management VRFs from NetBox.');
   vpnImportMessage('Import saves the profile; it does not connect the VPN.');
   try {
@@ -3198,6 +3252,32 @@ async function openVPNImport() {
     vpnImportMessage('Select a profile file. Import saves settings but does not connect the VPN.');
   } catch (error) {
     vpnImportMessage(error.safeMessage || 'Could not load customers.', true);
+  } finally { setVPNImportBusy(); }
+}
+
+async function discoverCheckpointMethods() {
+  if (!isCheckpointImport() || vpnImport.busy || vpnImport.discover.disabled) return;
+  resetVPNImportPlan();
+  resetCheckpointMethod();
+  if (!validateVPNImport(true)) return;
+  const body = vpnImportPayload();
+  const params = new URLSearchParams({
+    profile: body.connection_id, tenant: body.tenant_id, gateway: body.gateway_host, port: body.gateway_port,
+  });
+  const revision = vpnImport.revision;
+  setVPNImportBusy('Discovering authentication methods', 'Checking the approved Check Point gateway.');
+  try {
+    const { method } = await apiRequest('/api/prophylaxis/runs/checkpoint/discover?' + params, {method: 'POST'});
+    if (!vpnImport.dialog.open || revision !== vpnImport.revision) return;
+    if (typeof method !== 'string' || !/^vpn_[a-zA-Z0-9_-]{1,120}$/.test(method)) throw new Error();
+    vpnImport.discoveredMethod = method;
+    vpnImport.method.replaceChildren(new Option('Select a method', ''), new Option('Entra ID · ' + method, method));
+    vpnImport.method.disabled = false;
+    vpnImportMessage('Select the approved SAML method, then review the profile.');
+  } catch (error) {
+    vpnImportMessage(error.code === 'authentication_denied'
+      ? 'Check the Atlas administrator session and HTTPS origin.'
+      : 'Discovery failed. Check the approved connection ID, customer, gateway and Check Point worker.', true);
   } finally { setVPNImportBusy(); }
 }
 
@@ -3238,16 +3318,29 @@ async function inspectVPNImportFile() {
 }
 
 function vpnImportPayload() {
+  const connection = {
+    connection_id: vpnImport.id.value.trim(), name: vpnImport.name.value.trim(),
+    tenant_id: Number(vpnImport.tenant.value), management_vrf_id: Number(vpnImport.vrf.value),
+    allowed_prefixes: [],
+  };
+  if (isCheckpointImport()) {
+    // The host policy owns the single approved login type. The registry stores no Entra credentials.
+    return {
+      ...connection, driver: 'checkpoint-snx', vendor: 'checkpoint', protocol: 'ipsec',
+      auth_method: 'interactive_saml', administrative_status: 'enabled',
+      gateway_host: vpnImport.gateway.value.trim().toLowerCase(), gateway_port: Number(vpnImport.port.value),
+      secret_ref: 'vpn/connections/' + connection.connection_id,
+    };
+  }
   return {
+    ...connection,
     format: vpnImport.format.value, profile_base64: vpnImport.data || '',
     source_name: vpnImport.file.files?.[0]?.name || null,
     profile_name: vpnImport.profile.value,
     export_password: vpnImport.exportPassword.value || null,
     fct_payload_base64: vpnImport.fctData || null,
     username: vpnImport.username.value, password: vpnImport.password.value,
-    connection_id: vpnImport.id.value.trim(), name: vpnImport.name.value.trim(),
-    tenant_id: Number(vpnImport.tenant.value), management_vrf_id: Number(vpnImport.vrf.value),
-    allowed_prefixes: [], mfa_mode: vpnImport.mfa.value,
+    mfa_mode: vpnImport.mfa.value,
     external_mfa: false,
     replace_existing: vpnImport.replace.checked,
   };
@@ -3255,6 +3348,7 @@ function vpnImportPayload() {
 
 function vpnImportErrorMessage(error) {
   const messages = {
+    connection_id_conflict: 'This connection ID is already registered. Use a unique approved profile ID.',
     vpn_export_password_required: 'Enter the password used to export this profile.',
     encrypted_secret_integrity_failed: 'The export password does not verify the encrypted profile. Check the export password and try again.',
     invalid_phase1_dh: 'The profile contains an invalid Phase 1 DH group.',
@@ -3295,6 +3389,19 @@ async function planVPNImport() {
   if (vpnImport.busy || !requireOperatorToken()) return;
   resetVPNImportPlan();
   if (!validateVPNImport()) return;
+  if (isCheckpointImport()) {
+    const body = vpnImportPayload();
+    vpnImport.plan = {apply_allowed: true, connection: body};
+    vpnImport.review.textContent = [
+      body.name + ' (' + body.connection_id + ')', 'Check Point IPsec',
+      vpnImport.tenant.selectedOptions[0].label, vpnImport.vrf.selectedOptions[0].label,
+      body.gateway_host + ':' + body.gateway_port, 'Entra ID · ' + vpnImport.method.value,
+    ].join(' · ');
+    vpnImport.review.hidden = false;
+    vpnImport.apply.disabled = false;
+    vpnImportMessage('Review the Check Point settings. Sign-in and MFA take place when the job runs.');
+    return;
+  }
   setVPNImportBusy('Reviewing import', 'Atlas is checking the profile, NetBox and OpenBao.');
   const revision = vpnImport.revision;
   try {
@@ -3329,12 +3436,17 @@ async function planVPNImport() {
 
 async function applyVPNImport() {
   if (!vpnImport.plan || vpnImport.busy) return;
-  setVPNImportBusy('Saving VPN profile', 'Atlas is saving the connection and its credentials.');
+  const checkpoint = isCheckpointImport();
+  if (checkpoint && (!vpnImport.plan.connection || !validateVPNImport())) return;
+  setVPNImportBusy('Saving VPN profile', checkpoint ? 'Creating the Check Point connection.' : 'Atlas is saving the connection and its credentials.');
   try {
-    const result = await apiRequest('/api/v1/vpn/forticlient/apply', {
-      method: 'POST', headers: operatorHeaders(),
-      body: { ...vpnImportPayload(), plan_hash: vpnImport.plan.plan_hash },
-    });
+    const result = checkpoint
+      ? await apiRequest('/api/v1/vpn/connections', {method: 'POST', body: vpnImport.plan.connection})
+      : await apiRequest('/api/v1/vpn/forticlient/apply', {
+          method: 'POST', headers: operatorHeaders(),
+          body: { ...vpnImportPayload(), plan_hash: vpnImport.plan.plan_hash },
+        });
+    if (checkpoint) resetCheckpointMethod();
     vpnImport.lastSaved = { tenantId: result.tenant_id, connectionId: result.connection_id };
     vpnImport.assign.hidden = false;
     vpnImportMessage('VPN profile saved. Assign it to a Site next. The VPN has not been connected.');
@@ -3364,11 +3476,8 @@ vpnImport.assign.addEventListener('click', () => {
 vpnImport.close.addEventListener('click', () => { if (!vpnImport.busy) vpnImport.dialog.close(); });
 vpnImport.dialog.addEventListener('cancel', (event) => { if (vpnImport.busy) event.preventDefault(); });
 vpnImport.dialog.addEventListener('close', () => {
-  vpnImport.exportPassword.value = ''; vpnImport.username.value = ''; vpnImport.password.value = '';
-  vpnImport.fctFile.value = ''; vpnImport.fctData = null;
-  vpnImport.mfa.value = 'none';
-  vpnImport.replace.checked = false;
-  vpnImport.file.value = ''; vpnImport.data = null; resetVPNImportPlan();
+  vpnImport.format.value = 'openvpn-config';
+  vpnImportFormatChanged();
 });
 vpnImport.file.addEventListener('change', () => { vpnImport.file.removeAttribute('aria-invalid'); inspectVPNImportFile(); });
 vpnImport.fctFile.addEventListener('change', async () => {
@@ -3382,36 +3491,82 @@ vpnImport.fctFile.addEventListener('change', async () => {
     return;
   }
   try {
-    vpnImport.fctData = await new Promise((resolve, reject) => {
+    const encoded = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result).split(',')[1]);
       reader.onerror = reject;
       reader.readAsDataURL(file);
     });
+    if (!vpnImport.dialog.open || vpnImport.fctFile.files?.[0] !== file) return;
+    vpnImport.fctData = encoded;
     vpnImportMessage('FCT payload loaded for secure storage with this connection.');
   } catch (_error) {
     vpnImportFieldError(vpnImport.fctFile, 'Could not read the FCT payload.');
   }
 });
-function vpnImportFormatChanged() {
-  const openvpn = vpnImport.format.value === 'openvpn-config';
-  vpnImport.file.accept = openvpn ? '.ovpn' : '.conf,.xml,.plist';
-  vpnImport.exportPasswordGroup.hidden = openvpn;
-  vpnImport.fctGroup.hidden = openvpn;
-  if (openvpn) {
-    vpnImport.exportPassword.value = '';
-    vpnImport.fctFile.value = '';
-    vpnImport.fctData = null;
+async function vpnImportFormatChanged() {
+  const checkpoint = isCheckpointImport();
+  const fortinet = !checkpoint && vpnImport.format.value !== 'openvpn-config';
+  vpnImport.assign.hidden = true;
+  vpnImport.lastSaved = null;
+  resetVPNImportPlan();
+  resetCheckpointMethod();
+  vpnImport.file.accept = fortinet ? '.conf,.xml,.plist' : '.ovpn';
+  vpnImport.exportPasswordGroup.hidden = vpnImport.fctGroup.hidden = !fortinet;
+  vpnImport.login.hidden = vpnImport.replaceRow.hidden = checkpoint;
+  vpnImport.fileGroup.hidden = vpnImport.profileGroup.hidden = checkpoint;
+  vpnImport.gatewayGroup.hidden = vpnImport.portGroup.hidden = vpnImport.saml.hidden = !checkpoint;
+  vpnImport.advanced.open = checkpoint;
+  vpnImport.detailsHint.textContent = checkpoint ? 'use the ID approved on the Atlas host' : 'generated from the profile';
+  vpnImport.nameLabel.textContent = checkpoint ? 'VPN profile name' : 'Connection name';
+  vpnImport.profile.replaceChildren(new Option('Choose a file first', ''));
+  vpnImport.data = vpnImport.fctData = null;
+  for (const field of [vpnImport.id, vpnImport.name, vpnImport.gateway, vpnImport.file,
+      vpnImport.username, vpnImport.password, vpnImport.exportPassword, vpnImport.fctFile]) {
+    field.value = '';
+    field.removeAttribute('aria-invalid');
   }
-  inspectVPNImportFile();
+  vpnImport.port.removeAttribute('aria-invalid');
+  vpnImport.port.value = '443';
+  vpnImport.mfa.value = 'none';
+  vpnImport.replace.checked = false;
+  vpnImport.planButton.disabled = checkpoint;
+  if (!checkpoint) {
+    vpnImportMessage('Select a profile file. Import saves settings but does not connect the VPN.');
+    return;
+  }
+  vpnImport.discover.disabled = true;
+  const error = checkpointImportError();
+  if (error) return vpnImportMessage(error, true);
+  setVPNImportBusy('Checking Check Point availability', 'Checking the Atlas configuration.');
+  try {
+    const result = await apiRequest('/api/prophylaxis/runs/checkpoint/enabled');
+    if (!result.enabled) return vpnImportMessage('Check Point is disabled on this Atlas host.', true);
+    vpnImport.discover.disabled = false;
+    vpnImportMessage('Enter the gateway and approved connection details, then discover the SAML method.');
+  } catch {
+    vpnImportMessage('Could not check Check Point availability.', true);
+  } finally { setVPNImportBusy(); }
 }
+vpnImport.discover.addEventListener('click', discoverCheckpointMethods);
+vpnImport.name.addEventListener('input', () => { if (isCheckpointImport()) suggestVPNConnectionDetails(); });
 vpnImport.format.addEventListener('change', vpnImportFormatChanged);
 vpnImport.tenant.addEventListener('change', renderVPNImportVrfs);
 vpnImport.profile.addEventListener('change', suggestVPNConnectionDetails);
 for (const field of [vpnImport.profile, vpnImport.exportPassword, vpnImport.tenant, vpnImport.vrf,
                      vpnImport.id, vpnImport.name, vpnImport.username, vpnImport.password,
-                     vpnImport.mfa, vpnImport.replace, vpnImport.fctFile]) {
-  const changed = () => { field.removeAttribute('aria-invalid'); resetVPNImportPlan(); };
+                     vpnImport.mfa, vpnImport.replace, vpnImport.fctFile, vpnImport.gateway,
+                     vpnImport.port, vpnImport.method]) {
+  const changed = () => {
+    field.removeAttribute('aria-invalid');
+    vpnImport.lastSaved = null;
+    vpnImport.assign.hidden = true;
+    resetVPNImportPlan();
+    if (isCheckpointImport()) {
+      if (field !== vpnImport.method) resetCheckpointMethod();
+      vpnImport.planButton.disabled = !vpnImport.method.value;
+    }
+  };
   field.addEventListener('input', changed);
   field.addEventListener('change', changed);
 }
@@ -3476,11 +3631,15 @@ function renderVPNConnectivityResult(result) {
   elements.vpnTestStatus.textContent = result.status === "passed" ? "Passed" : "Failed";
   elements.vpnTestStatus.className = `status-pill ${result.status === "passed" ? "status-pill-healthy" : "status-pill-unhealthy"}`;
   elements.vpnTestResultTitle.textContent = result.status === "passed" ? "VPN is working" : "VPN test failed";
-  elements.vpnTestTunnel.textContent = result.tunnel_established ? "IKE and CHILD SA established" : "Not established";
+  elements.vpnTestTunnel.textContent = result.tunnel_established
+    ? (checkpointTestSelected() ? "IPsec and XFRM route verified" : "IKE and CHILD SA established")
+    : "Not established";
   elements.vpnTestTarget.textContent = result.target_reachable
     ? `${result.target_ip}:${result.target_port} reachable`
     : result.tunnel_established
-      ? `${result.target_ip}:${result.target_port} did not answer`
+      ? (result.failure_stage === "target" || !checkpointTestSelected()
+        ? `${result.target_ip}:${result.target_port} did not answer`
+        : "Target reachability not confirmed")
       : "Not tested — tunnel was not established";
   elements.vpnTestAddress.textContent = result.assigned_address || "Not assigned";
   elements.vpnTestCleanup.textContent = result.disconnected ? "Disconnected and cleaned up" : "Cleanup not confirmed";
@@ -3563,9 +3722,15 @@ async function runInteractiveMFATest(connectionId, requestBody) {
   return stateResult.result;
 }
 
+function checkpointTestSelected() {
+  return state.vpnTestOptions?.connections?.some(item =>
+    item.connection_id === elements.vpnTestConnection.value && item.auth_method === "interactive_saml");
+}
+
 function updateVPNTestRun() {
   const port = Number(elements.vpnTestPort.value);
   elements.vpnTestRun.disabled = state.vpnTestBusy
+    || (checkpointTestSelected() && (port !== 22 || !state.authenticated || location.protocol !== "https:"))
     || !elements.vpnTestConnection.value
     || !elements.vpnTestDevice.value
     || !Number.isInteger(port) || port < 1 || port > 65535;
@@ -3583,6 +3748,12 @@ function renderVPNTestConnections() {
 
 function renderVPNTestSites() {
   const connectionId = elements.vpnTestConnection.value;
+  const checkpoint = checkpointTestSelected();
+  if (checkpoint) elements.vpnTestPort.value = "22";
+  elements.vpnTestPort.disabled = Boolean(checkpoint);
+  elements.vpnTestPortHelp.textContent = checkpoint
+    ? "Check Point verifies TCP port 22 without signing in to the device."
+    : "Use a management port known to answer, for example SSH 22 or HTTPS 443.";
   const sites = (state.vpnTestOptions?.sites || []).filter(
     (site) => site.connection_id === connectionId,
   );
@@ -3594,6 +3765,9 @@ function renderVPNTestSites() {
   elements.vpnTestMessage.textContent = connectionId && sites.length === 0
     ? "This VPN is not assigned to a Site yet. Assign it before testing."
     : "Choose an assigned Site and one device whose management port should answer.";
+  if (checkpoint && (!state.authenticated || location.protocol !== "https:")) {
+    elements.vpnTestMessage.textContent = "Sign in as an Atlas administrator over HTTPS to test Check Point.";
+  }
   renderVPNTestDevices();
 }
 
@@ -3619,6 +3793,7 @@ async function openVPNTest() {
   state.vpnTestOptions = null;
   state.vpnTestBusy = false;
   resetVPNTestResult();
+  renderVPNTestConnections();
   elements.vpnTestDialog.showModal();
   elements.vpnTestMessage.textContent = "Loading customers from NetBox…";
   elements.vpnTestTenant.disabled = true;
@@ -3654,6 +3829,25 @@ async function loadVPNTestOptions() {
   }
 }
 
+function checkpointTestProgress(phase, cancel) {
+  const titles = {
+    CONNECTING: "Preparing isolated Check Point VPN",
+    AUTH_REQUIRED: "Waiting for Microsoft Entra ID",
+    AUTHENTICATING: "Complete sign-in and approve MFA",
+    VALIDATING_TUNNEL: "Checking IPsec, Office Mode and the device route",
+    CHECKING_TARGET: "Checking TCP port 22",
+    TESTED: "Device reached",
+    FAILED: "Test failed",
+    CANCELLED: "Test cancelled",
+    AUTH_TIMEOUT: "Authentication timed out",
+    DISCONNECTING: "Disconnecting and checking cleanup",
+  };
+  elements.vpnTestActivityTitle.textContent = titles[phase] || "Checking the VPN";
+  elements.vpnTestActivityDetail.textContent = "Atlas will close this session automatically. No device credentials are used.";
+  elements.vpnTestCancel.hidden = ["DISCONNECTING", "CANCELLED", "FAILED", "AUTH_TIMEOUT", "TESTED"].includes(phase);
+  elements.vpnTestCancel.onclick = cancel;
+}
+
 async function runVPNTest() {
   if (state.vpnTestBusy || elements.vpnTestRun.disabled) return;
   state.vpnTestBusy = true;
@@ -3669,6 +3863,11 @@ async function runVPNTest() {
     external_mfa_otp: "otp",
   }[selectedConnection?.auth_method] || "none";
   const usesMfa = mfaMode !== "none";
+  const checkpoint = checkpointTestSelected();
+  const inputs = [elements.vpnTestTenant, elements.vpnTestConnection, elements.vpnTestSite,
+                  elements.vpnTestDevice, elements.vpnTestPort];
+  const disabled = inputs.map(input => input.disabled);
+  for (const input of inputs) input.disabled = true;
   elements.vpnTestActivityTitle.textContent = usesMfa
     ? "Starting interactive MFA"
     : "Waiting for the isolated VPN worker";
@@ -3682,10 +3881,15 @@ async function runVPNTest() {
       ? "Approve the push notification when it arrives."
       : "Wait for the gateway to send the authentication code. Atlas will then display the code field.")
     : "The worker is connecting and will disconnect automatically after the check.";
+  if (checkpoint) {
+    elements.vpnTestMessage.textContent = "Check Point uses the isolated browser for sign-in and manual MFA.";
+    elements.vpnTestActivityTitle.textContent = "Checking the Site assignment";
+    elements.vpnTestActivityDetail.textContent = "Validating the device and management VRF in NetBox.";
+  }
   const startedAt = Date.now();
   const activityTimer = window.setInterval(() => {
     const elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-    if (!usesMfa) {
+    if (!usesMfa && !checkpoint) {
       elements.vpnTestActivityDetail.textContent = `Atlas sent the request · ${elapsed} s elapsed. Waiting for the worker to return a result and confirm cleanup.`;
     }
   }, 1000);
@@ -3695,12 +3899,16 @@ async function runVPNTest() {
       device_id: Number(elements.vpnTestDevice.value),
       target_port: Number(elements.vpnTestPort.value),
     };
-    const result = usesMfa
+    let result = usesMfa
       ? await runInteractiveMFATest(connectionId, requestBody)
       : await apiRequest(
         `/api/v1/vpn/connections/${encodeURIComponent(connectionId)}/test`,
         { method: "POST", headers: operatorHeaders(), body: requestBody },
       );
+    if (checkpoint) {
+      if (!/^[a-f0-9]{32}$/.test(result.operation_id)) throw new Error("Missing test operation");
+      result = await watchAuthentication(result.operation_id, checkpointTestProgress);
+    }
     renderVPNConnectivityResult(result);
   } catch (error) {
     const safeMessage = error.safeMessage || "The VPN test could not be started.";
@@ -3714,10 +3922,14 @@ async function runVPNTest() {
     elements.vpnTestTarget.textContent = "Not evaluated";
     elements.vpnTestAddress.textContent = "Not available";
     elements.vpnTestCleanup.textContent = "No tunnel state returned";
-    elements.vpnTestDetail.textContent = `${safeMessage}. Code: ${errorCode}.${requestReference} Check VPN worker logs for the matching request.`;
+    const help = checkpoint ? "Check atlasctl vpn checkpoint-status." : "Check VPN worker logs for the matching request.";
+    elements.vpnTestDetail.textContent = `${safeMessage}. Code: ${errorCode}.${requestReference} ${help}`;
     elements.vpnTestMessage.textContent = "The request failed before Atlas received a test result. No successful tunnel is being reported.";
   } finally {
     window.clearInterval(activityTimer);
+    inputs.forEach((input, index) => { input.disabled = disabled[index]; });
+    elements.vpnTestCancel.hidden = true;
+    elements.vpnTestCancel.onclick = null;
     state.vpnTestBusy = false;
     state.vpnTestOTPResolve = null;
     elements.vpnTestOTP.hidden = true;

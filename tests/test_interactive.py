@@ -155,3 +155,229 @@ class Lifecycle(unittest.TestCase):
             ready.__globals__["ip"] = Mock(side_effect=[link, states, direction,
                                                         json.dumps([dict(dev=dev)])])
             self.assertEqual(ready(["192.0.2.1"]), ok)
+
+
+class InteractiveConnectivityTests(unittest.TestCase):
+    """Use the real API, registry and broker protocol. No Docker or external connections."""
+
+    def setUp(self):
+        from atlas.api.routes.vpn import router
+        from atlas.vpn.models import VPNConnectionCreate
+        from atlas.vpn.service import VPNRegistryService
+        from atlas.vpn.store import SQLiteVPNConnectionStore
+        from atlas.vpn.worker_client import VPNConnectivityTestService
+        from test_vpn_registry import FakeNetBox, FakeOpenBao
+        from unittest.mock import Mock
+
+        temp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.origin = "https://atlas.example.org"
+        self.enterContext(patch.dict(os.environ, ATLAS_CHECKPOINT_ORIGIN=self.origin))
+        self.enterContext(patch.object(auth, "ROOT", self.root))
+        self.netbox = FakeNetBox()
+        registry = VPNRegistryService(
+            SQLiteVPNConnectionStore(self.root / "profiles.db"), self.netbox, FakeOpenBao())
+        registry.create(VPNConnectionCreate(
+            connection_id="example", name="Example", tenant_id=1, vendor="checkpoint",
+            protocol="ipsec", driver="checkpoint-snx", auth_method="interactive_saml",
+            secret_ref="vpn/connections/example", gateway_host="vpn.example.org",
+            management_vrf_id=30, allowed_prefixes=[], administrative_status="enabled"))
+        assignment = dict(tenant_id=1, connection_id="example", target_type="site", target_ids=[20])
+        registry.apply_assignment(expected_plan=registry.plan_assignment(**assignment), **assignment)
+        app = FastAPI()
+        app.include_router(router)
+        app.include_router(auth.router)
+        register_error_handlers(app)
+        self.static_worker = Mock()
+        app.state.dependencies = SimpleNamespace(
+            vpn=registry, vpn_test=VPNConnectivityTestService(registry, self.static_worker))
+        app.state.auth = SimpleNamespace(authenticate=lambda token:
+            (Principal(username="admin", role="admin"), "csrf") if token in ("one", "two") else None)
+        self.client = TestClient(app)
+        self.client.cookies.set("atlas_admin_session", "one")
+        self.client.cookies.set("atlas_csrf", "csrf")
+        self.client.headers.update({"Origin": self.origin, "X-CSRF-Token": "csrf"})
+        self.start = "/v1/vpn/connections/example/test"
+        self.body = {"device_id": 101, "target_port": 22}
+
+    def test_denied_before_lease(self):
+        with patch.object(auth, "_run_test") as run:
+            for changes, status in [({"device_id": 102}, 403), ({"target_port": 443}, 422)]:
+                self.assertEqual(self.client.post(self.start, json={**self.body, **changes}).status_code, status)
+            for headers in [{"origin": "https://wrong.example.org"}, {"X-CSRF-Token": "wrong"}]:
+                self.assertEqual(self.client.post(self.start, json=self.body, headers=headers).status_code, 403)
+            with patch.dict(os.environ, ATLAS_CHECKPOINT_ORIGIN=""):
+                self.assertEqual(self.client.post(self.start, json=self.body).status_code, 503)
+            self.netbox.objects["/api/dcim/sites/"][0]["custom_fields"].clear()
+            self.assertEqual(self.client.post(self.start, json=self.body).status_code, 409)
+            run.assert_not_called()
+            self.static_worker.test.assert_not_called()
+
+    def exercise(self, outcome):
+        import json
+        import runpy
+        import socket
+        import threading
+        import time
+        from unittest.mock import Mock
+
+        lease = runpy.run_path("deployment/checkpoint/broker.py")["lease"]
+        policy = self.root / "policy.json"
+        policy.write_text(json.dumps({"enabled": True, "profiles": {"example": {
+            "approved": True, "tenant": 1, "admin": "admin", "gateway": "vpn.example.org",
+            "targets": ["192.168.1.10", "192.168.1.11"]}}}))
+        control = self.enterContext(socket.socket(socket.AF_UNIX))
+        control.bind(str(self.root / "control"))
+        control.listen()
+        control.settimeout(4)
+        roles = []
+        folders = []
+        errors = []
+
+        def launch(role, key, folder, network, uid):
+            roles.append(role)
+            if role == "worker":
+                folders.append(folder)
+                self.assertEqual(json.loads((folder / "policy").read_text())["targets"], ["192.168.1.10"])
+                (folder / "filtered").touch()
+            elif role == "browser":
+                self.assertEqual(network, "container:" + "a" * 64)
+                (folder.parent / "deadline").write_text(str(int(time.time() + 120)))
+            else:
+                self.fail("A connectivity test must never launch the collector")
+            return "a" * 64
+
+        def broker():
+            try:
+                with control.accept()[0] as peer:
+                    lease(peer)
+            except Exception as exc:
+                errors.append(exc)
+
+        cleanup = Mock()
+        if outcome == "cleanup":
+            cleanup.side_effect = RuntimeError("simulated cleanup failure")
+        lease.__globals__.update(ROOT=self.root, POLICY_FILE=policy, launch=launch,
+                                 os=SimpleNamespace(chown=Mock()), docker=Mock(), cleanup=cleanup)
+        thread = threading.Thread(target=broker, daemon=True)
+        thread.start()
+        response = self.client.post(self.start, json=self.body)
+        self.assertEqual(response.status_code, 202, response.text)
+        operation = response.json()["operation_id"]
+        self.addCleanup(auth.active.pop, operation, None)
+        path = "/prophylaxis/runs/" + operation + "/authentication"
+
+        def wait_for(phase):
+            end = time.monotonic() + 8
+            while time.monotonic() < end:
+                status = self.client.get(path).json()
+                if status.get("state") == phase:
+                    return status
+                time.sleep(.05)
+            self.fail((phase, status, errors))
+
+        wait_for("AUTH_REQUIRED")
+        self.assertEqual(self.client.post(self.start, json=self.body).status_code, 409)
+        self.client.cookies.set("atlas_admin_session", "two")
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(self.client.delete(path).status_code, 403)
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect(path + "/view"):
+                self.fail("another session must not attach")
+        self.client.cookies.set("atlas_admin_session", "one")
+        folder = folders[0]
+        if outcome == "passed":
+            with socket.socket(socket.AF_UNIX) as view:
+                view.bind(str(folder / "browser/view"))
+                view.listen()
+                view.settimeout(3)
+                with self.client.websocket_connect(path + "/view", subprotocols=["binary"]) as ws:
+                    with view.accept()[0] as upstream:
+                        upstream.settimeout(3)
+                        upstream.sendall(b"synthetic viewport")
+                        self.assertEqual(ws.receive_bytes(), b"synthetic viewport")
+                        ws.send_bytes(b"synthetic input")
+                        self.assertEqual(upstream.recv(128), b"synthetic input")
+                        self.assertEqual(self.client.get(path).json()["state"], "AUTHENTICATING")
+                        with self.assertRaises(WebSocketDisconnect):
+                            with self.client.websocket_connect(path + "/view"):
+                                self.fail("duplicate viewer")
+                        (folder / "authenticated").touch()
+                        with self.assertRaises(WebSocketDisconnect):
+                            ws.receive_bytes()
+        if outcome == "cancel":
+            self.assertEqual(self.client.delete(path).status_code, 200)
+        elif outcome == "timeout":
+            (folder / "deadline").write_text("1")
+        else:
+            (folder / "authenticated").touch()
+            (folder / "address").write_text("192.0.2.15")
+            if outcome == "target":
+                (folder / "target_failed").touch()
+                (folder / "failed").touch()
+            else:
+                (folder / "validated").touch()
+        end = time.monotonic() + 4
+        while not (folder / "stop").exists() and time.monotonic() < end:
+            time.sleep(.02)
+        (folder / "done").touch()
+        result = wait_for("FINISHED")["result"]
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(roles, ["worker", "browser"])
+        self.assertEqual(folder.exists(), outcome == "cleanup")
+        self.assertEqual(result["disconnected"], outcome != "cleanup")
+        self.assertEqual(result["status"], "passed" if outcome == "passed" else "failed")
+        self.assertEqual(len(errors), int(outcome == "cleanup"))
+        cleanup.assert_called_once()
+        self.static_worker.test.assert_not_called()
+        return result
+
+    def test_test_only_and_confirmed_disconnect(self):
+        result = self.exercise("passed")
+        self.assertTrue(result["tunnel_established"])
+        self.assertTrue(result["target_reachable"])
+        self.assertEqual(result["target_ip"], "192.168.1.10")
+        self.assertEqual(result["assigned_address"], "192.0.2.15")
+
+    def test_missing_cleanup_ack_never_passes(self):
+        self.assertEqual(self.exercise("cleanup")["failure_stage"], "cleanup")
+
+    def test_target_failure_after_tunnel(self):
+        result = self.exercise("target")
+        self.assertTrue(result["tunnel_established"])
+        self.assertFalse(result["target_reachable"])
+        self.assertEqual(result["failure_stage"], "target")
+
+    def test_cancel_disconnects(self):
+        self.assertEqual(self.exercise("cancel")["reason_code"], "checkpoint_cancelled")
+
+    def test_expired_prompt_disconnects(self):
+        self.assertEqual(self.exercise("timeout")["reason_code"], "checkpoint_auth_timeout")
+
+
+class WorkerProbeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_probe_binds_office_ip_and_xfrm_before_connecting(self):
+        import asyncio
+        import runpy
+        import sys
+        from unittest.mock import AsyncMock, Mock
+        from atlas.vpn import checkpoint
+        with patch.dict(sys.modules, checkpoint=checkpoint):
+            module = runpy.run_path("deployment/checkpoint/worker.py")
+        probe = module["probe_target"]
+        endpoint = Mock()
+        fake_socket = Mock(SO_BINDTODEVICE=25)
+        fake_socket.socket.return_value.__enter__ = Mock(return_value=endpoint)
+        fake_socket.socket.return_value.__exit__ = Mock(return_value=False)
+        probe.__globals__["socket"] = fake_socket
+        with patch.object(asyncio.get_running_loop(), "sock_connect", new_callable=AsyncMock) as connect:
+            await probe("192.0.2.4", "192.0.2.5")
+            endpoint.setsockopt.assert_called_once_with(fake_socket.SOL_SOCKET, 25, b"snx-xfrm\0")
+            endpoint.bind.assert_called_once_with(("192.0.2.5", 0))
+            connect.assert_awaited_once_with(endpoint, ("192.0.2.4", 22))
+            endpoint.setsockopt.side_effect = OSError("no XFRM device")
+            with self.assertRaises(OSError):
+                await probe("192.0.2.4", "192.0.2.5")
+            self.assertEqual(connect.await_count, 1)

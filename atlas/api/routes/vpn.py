@@ -5,7 +5,7 @@ import hmac
 import json
 import logging
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from atlas.api.errors import AtlasError
 from atlas.api.operator_auth import require_operator, validated_operator_token
@@ -24,7 +24,8 @@ from atlas.vpn.models import (
     VPNValidationResult,
 )
 from atlas.vpn.service import VPNRegistryError
-from atlas.vpn.worker_client import VPNWorkerError
+from atlas.vpn.worker_client import InteractiveTestTarget, VPNWorkerError
+from atlas.vpn.interactive import start_connectivity_test
 from atlas.vpn.import_models import ProfileImportRequest, ProfileInspectRequest
 from atlas.vpn.import_service import VPNImportError, inspect_profile
 
@@ -67,6 +68,8 @@ def _test_translate(operation):
             "vpn_worker_authentication_failed": "Atlas could not authenticate to the isolated VPN worker",
             "vpn_worker_request_rejected": "The isolated VPN worker rejected the test request",
             "vpn_worker_identity_unavailable": "The isolated VPN worker identity is unavailable",
+            "checkpoint_port_unsupported": "Check Point tests require TCP port 22",
+            "checkpoint_ipv4_required": "Select a device with a management IPv4 address",
             "vpn_test_busy": "Another VPN test is already running",
             "vpn_test_target_not_assigned": "The selected device does not use this VPN",
             "vpn_driver_not_testable": "This VPN driver cannot be tested by the current worker",
@@ -240,12 +243,13 @@ def validate_connection(connection_id: str, request: Request) -> dict:
 
 @router.post(
     "/connections/{connection_id}/test",
-    response_model=VPNConnectivityTestResult,
+    response_model=VPNConnectivityTestResult | VPNMFATestState,
+    responses={202: {"model": VPNMFATestState}},
     dependencies=[Depends(authorized)],
 )
 def test_connection(
-    connection_id: str, body: VPNConnectivityTestRequest, request: Request,
-) -> VPNConnectivityTestResult:
+    connection_id: str, body: VPNConnectivityTestRequest, request: Request, response: Response,
+) -> VPNConnectivityTestResult | VPNMFATestState:
     service = getattr(request.app.state.dependencies, "vpn_test", None)
     if service is None:
         raise AtlasError(503, "vpn_worker_unavailable", "The isolated VPN worker is unavailable")
@@ -266,6 +270,9 @@ def test_connection(
             request_id=get_request_id(request),
         )
     )
+    if isinstance(result, InteractiveTestTarget):
+        response.status_code = status.HTTP_202_ACCEPTED
+        return start_connectivity_test(request, result)
     logger.info(
         "vpn.connectivity_test_finished",
         extra={

@@ -53,10 +53,26 @@ sudo nginx -t && sudo systemctl reload nginx
 
 Set checkpoint-origin to the exact HTTPS Origin without a trailing slash. Install the reviewed host nginx server block first. Set enabled and the profile's approved flag only for an authorized lab. The install helper builds fixed role images and checks kernel support in a throwaway namespace. It does not configure nginx. On update, drain jobs, stop socket, deploy the reviewed backend, rerun the helper, then deploy again. Recheck backend image tag before upgrades. Existing update.sh does not automatically install the privileged helper.
 
+### Test VPN before running collection
+
+Update the backend, broker and worker together. The test uses a dedicated single-target request to the existing host service. A broker from before this change cannot validate the probe or confirm teardown. If the feature was already provisioned, drain existing jobs, update Atlas and run the following from the installed checkout.
+
+```bash
+cd /opt/aricoma-atlas
+sudo bash deployment/checkpoint/install.sh
+sudo atlasctl vpn checkpoint-status
+```
+
+With the Check Point profile saved and assigned to a Site, open **Test VPN** as the same approved administrator over HTTPS. Select the customer, VPN, assigned Site and one device with a management IPv4 address in the selected VRF. The host policy must list that exact address in `targets`. TCP port 22 is fixed. Click **Connect, test and disconnect**. Verify the customer, original IdP address and browser security indicators before entering credentials. Complete MFA manually. Keep the dialog open until the test finishes.
+
+The test checks the Office Mode address, inbound and outbound XFRM state and policies, and the route. One TCP connection is bound to the tunnel and assigned address. A pass requires successful reachability and explicit cleanup confirmation from the broker. Expect the address, target, elapsed time and cleanup result in the dialog. No collector is started and no SSH credentials are used. This does not verify SSH authentication. Repeat with **Cancel test**, an expired login and an unavailable approved target. Each must fail without retries. Verify no remaining containers with `sudo atlasctl vpn checkpoint-status`.
+
+The existing test POST returns HTTP 202 and an operation ID for this driver. The existing session-bound authentication status, cancel and WebSocket routes serve that ID. Polling stops at FINISHED. A test loses its lease after 15 seconds without an owner poll during sign-in or validation. Final results expire after 60 seconds. A missing cleanup acknowledgement is a failure even after a successful probe. Check the service on the VM before retrying. Other drivers retain their original test paths.
+
 ### Acceptance by authorized operator
 
 1. Confirm service health, browser TLS trust and running socket. Record host routes, DNS and interface names without IPsec keys. Use an isolated test tenant with only the intended NetBox checks enabled. The existing Run Prophylaxis button processes all selected NetBox checks.
-2. Sign in with the approved individual admin over HTTPS. Choose Check Point VPN, match the policy ID, tenant ID, VRF, gateway and port. Discover the approved Entra method, create and assign to the intended Site. Confirm another tenant, wrong admin and unapproved target are rejected.
+2. Sign in with the approved individual admin over HTTPS. Open **Import VPN profile** and select **Check Point Remote Access (SAML)**. Enter the gateway FQDN and port (default 443). Choose the NetBox customer and management VRF. Enter a profile name and check that the suggested connection ID matches the profile key in /etc/atlas/checkpoint.json. Choose **Discover authentication methods** and select the approved Entra ID method. Discovery verifies the single login type defined by host policy. The registry stores the connection settings without a Microsoft password. Use **Review import**, **Save profile**, then **Assign to Sites**. Verify the customer and connection are preselected, select the intended Site and review the assignment before applying it. Confirm another tenant, wrong admin and unapproved target are rejected.
 3. Start Prophylaxia. Verify the customer, profile, countdown, original address bar and security indicators. Verify clipboard and prohibited navigation fail. A different browser session must not attach. Manually complete Entra login and Authenticator approval once. Never photograph the viewport.
 4. Confirm the native callback and immediate viewer closure. Confirm the browser container disappears, validation completes and only then SSH begins. Check the worker namespace for snx-xfrm, Office Mode IPv4, inbound/outbound policy and state counts, and each intended route. Do not dump XFRM keys. Compare host routes and DNS to baseline. The collector accepts only SSH/22 to listed IPv4 targets. The first target receives a TCP probe. Verify actual SSH success for each device, original raw output and report processing. Confirm no second prompt within the group.
 5. Check atlasctl vpn checkpoint-status after completion. No session containers or per-lease directories should remain. Check existing Fortinet tests and OpenVPN collection.

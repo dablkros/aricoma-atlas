@@ -5,11 +5,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
 import http.client
+from ipaddress import IPv4Address
 import json
 import logging
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import threading
 import time
@@ -17,6 +19,8 @@ import time
 from fastapi import APIRouter, Request, WebSocket
 from atlas.api.errors import AtlasError
 from atlas.api.operator_auth import SESSION_COOKIE, authenticated_principal
+from atlas.vpn.models import VPNConnectivityTestResult, VPNMFATestState
+from atlas.vpn.worker_client import InteractiveTestTarget
 from atlas.vpn.prophylaxis_client import VPNAnsibleBackend, VPNProphylaxisError
 
 ROOT = Path("/run/atlas-checkpoint")
@@ -48,26 +52,44 @@ class Grant:
     run: str
     user: tuple = field(repr=False)
     connection: object
-    folder: Path
+    folder: Path | None
     cancelled: threading.Event = field(default_factory=threading.Event)
     attached: bool = False
+    testing: bool = False
+    closing: bool = False
+    cleaned: bool = False
+    last_poll: float = field(default_factory=time.monotonic)
+    result: VPNConnectivityTestResult | None = None
 
     def state(self):
+        if self.result is not None:
+            return "FINISHED"
+        if self.closing:
+            return "DISCONNECTING"
         if self.cancelled.is_set():
             return "CANCELLED"
+        if self.folder is None:
+            return "CONNECTING"
         if not self.folder.exists() or (self.folder / "failed").exists():
             return "FAILED"
+        if self.testing and (self.folder / "tested").exists():
+            return "TESTED"
+        if self.testing and (self.folder / "address").exists():
+            return "CHECKING_TARGET"
         if (self.folder / "validated").exists() and (self.folder / "collector/http").is_socket():
             return "COLLECTING"
         if (self.folder / "authenticated").exists():
             return "VALIDATING_TUNNEL"
-        if self.deadline():
-            if self.deadline() <= time.time():
+        deadline = self.deadline()
+        if deadline:
+            if deadline <= time.time():
                 return "AUTH_TIMEOUT"
             return "AUTHENTICATING" if self.attached else "AUTH_REQUIRED"
         return "CONNECTING"
 
     def deadline(self):
+        if self.folder is None:
+            return None
         try:
             return int((self.folder / "deadline").read_text())
         except (ValueError, OSError):
@@ -102,6 +124,71 @@ def post(path, body):
 
 
 @contextmanager
+def _lease(grant, targets):
+    """One broker lease for either a connectivity test or collection, never both."""
+    connection = grant.connection
+    payload = dict(profile=connection.connection_id, tenant=connection.tenant_id,
+                   admin=grant.user[0], gateway=connection.gateway_host,
+                   port=connection.gateway_port or 443)
+    if grant.testing:
+        # A legacy broker requires targets and therefore cannot start a collector for a test.
+        payload["test_target"] = targets[0]
+    else:
+        payload["targets"] = targets
+    with socket.socket(socket.AF_UNIX) as control:
+        control.settimeout(50)
+        control.connect(str(ROOT / "control"))
+        control.sendall((json.dumps(payload) + "\n").encode())
+        with control.makefile("rb") as stream:
+            key = stream.readline(34).decode().strip()
+            if not re.fullmatch("[0-9a-f]{32}", key):
+                raise VPNProphylaxisError("checkpoint_denied")
+            grant.folder = ROOT / key
+            audit.info("checkpoint opened run=%s admin=%s tenant=%s", grant.run, grant.user[0], connection.tenant_id)
+            try:
+                yield
+            finally:
+                grant.closing = True
+                try:
+                    control.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+                control.settimeout(60)
+                try:
+                    ack = stream.readline(16)
+                except OSError:
+                    raise VPNProphylaxisError("vpn_cleanup_failed") from None
+                if grant.folder.exists() or (grant.testing and ack != b"cleaned\n"):
+                    raise VPNProphylaxisError("vpn_cleanup_failed")
+                grant.cleaned = True
+                audit.info("checkpoint closed run=%s", grant.run)
+
+
+def _wait_ready(grant):
+    end = time.monotonic() + 230
+    while time.monotonic() < end:
+        if grant.testing and time.monotonic() - grant.last_poll > 15:
+            grant.cancelled.set()
+        state = grant.state()
+        if state == ("TESTED" if grant.testing else "COLLECTING"):
+            return
+        if state == "FAILED" and grant.testing:
+            if (grant.folder / "target_failed").is_file():
+                raise VPNProphylaxisError("checkpoint_target_failed")
+            if (grant.folder / "authenticated").exists():
+                raise VPNProphylaxisError("checkpoint_tunnel_failed")
+            deadline = grant.deadline()
+            if deadline:
+                if deadline <= time.time():
+                    raise VPNProphylaxisError("checkpoint_auth_timeout")
+                raise VPNProphylaxisError("checkpoint_auth_failed")
+        if state in {"CANCELLED", "FAILED", "AUTH_TIMEOUT"}:
+            raise VPNProphylaxisError("checkpoint_" + state.lower())
+        time.sleep(.25)
+    raise VPNProphylaxisError("checkpoint_timeout")
+
+
+@contextmanager
 def session(connection, targets):
     binding = owner.get()
     if (not binding or not binding[1] or not targets or
@@ -110,44 +197,105 @@ def session(connection, targets):
             or not os.environ.get("ATLAS_CHECKPOINT_ORIGIN", "").startswith("https://")):
         raise VPNProphylaxisError("checkpoint_not_authorized")
     run, user = binding
-    with socket.socket(socket.AF_UNIX) as control:
-        control.settimeout(50)
-        control.connect(str(ROOT / "control"))
-        control.sendall((json.dumps(dict(profile=connection.connection_id,
-            tenant=connection.tenant_id, admin=user[0], targets=targets,
-            gateway=connection.gateway_host, port=connection.gateway_port or 443)) + "\n").encode())
-        key = control.makefile("rb").readline(34).decode().strip()
-        if not re.fullmatch("[0-9a-f]{32}", key):
-            raise VPNProphylaxisError("checkpoint_denied")
-        grant = Grant(run, user, connection, ROOT / key)
-        audit.info("checkpoint opened run=%s admin=%s tenant=%s", run, user[0], connection.tenant_id)
+    grant = Grant(run, user, connection, None)
+    with lock:
+        if any(g.result is None for g in active.values()):
+            raise VPNProphylaxisError("vpn_test_busy")
+        active[run] = grant
+    try:
+        with _lease(grant, targets):
+            _wait_ready(grant)
+            yield LocalCollector(grant, targets)
+            if grant.state() != "COLLECTING":
+                raise VPNProphylaxisError("checkpoint_lost")
+    finally:
         with lock:
-            active[run] = grant
-        try:
-            end = time.monotonic() + 230
-            while time.monotonic() < end:
-                state = grant.state()
-                if state == "COLLECTING":
-                    yield LocalCollector(grant, targets)
-                    if grant.state() != "COLLECTING":
-                        raise VPNProphylaxisError("checkpoint_lost")
-                    return
-                if state in {"CANCELLED", "FAILED", "AUTH_TIMEOUT"}:
-                    raise VPNProphylaxisError("checkpoint_" + state.lower())
-                time.sleep(.25)
-            raise VPNProphylaxisError("checkpoint_timeout")
-        finally:
-            with lock:
-                active.pop(run, None)
-            audit.info("checkpoint closing run=%s state=%s", run, grant.state())
+            active.pop(run, None)
+
+
+_TEST_FAILURES = {
+    "checkpoint_cancelled": ("worker", "The test was cancelled."),
+    "checkpoint_denied": ("validation", "Check the approved profile, administrator and target on the host."),
+    "checkpoint_timeout": ("worker", "The Check Point worker timed out."),
+    "checkpoint_auth_timeout": ("ike", "Sign-in expired. Start a new test to try again."),
+    "checkpoint_auth_failed": ("ike", "Sign-in or IPsec authentication failed."),
+    "checkpoint_tunnel_failed": ("tunnel", "Could not verify the Office Mode address, IPsec state or route."),
+    "checkpoint_target_failed": ("target", "The approved device did not answer on TCP port 22."),
+    "vpn_cleanup_failed": ("cleanup", "The host did not confirm removal of the temporary VPN resources."),
+    "checkpoint_failed": ("worker", "Check the Check Point service, browser and gateway configuration."),
+}
+
+
+def _run_test(grant: Grant, target: InteractiveTestTarget):
+    started = time.monotonic()
+    address = None
+    reachable = False
+    reason = "checkpoint_failed"
+    try:
+        with _lease(grant, (target.address,)):
             try:
-                control.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
-            control.settimeout(60)
-            control.recv(1)
-            if grant.folder.exists():
-                raise VPNProphylaxisError("vpn_cleanup_failed")
+                _wait_ready(grant)
+            finally:
+                # Read evidence before the broker removes the lease directory.
+                try:
+                    address = str(IPv4Address((grant.folder / "address").read_text().strip()))
+                except (OSError, ValueError):
+                    pass
+            if not address or grant.state() != "TESTED":
+                raise VPNProphylaxisError("checkpoint_tunnel_failed")
+            reachable = True
+        reason = None
+    except VPNProphylaxisError as exc:
+        reason = exc.code if exc.code in _TEST_FAILURES else "checkpoint_failed"
+    except Exception as exc:
+        audit.warning("checkpoint test failed type=%s", type(exc).__name__)
+    if grant.folder and not grant.cleaned:
+        reason = "vpn_cleanup_failed"
+    elif grant.cancelled.is_set():
+        reason = "checkpoint_cancelled"
+    stage, message = _TEST_FAILURES[reason] if reason else (
+        None, "IPsec, the Office Mode address, route and TCP port 22 were verified. No SSH login was attempted."
+    )
+    result = VPNConnectivityTestResult(
+        connection_id=target.connection.connection_id, device_id=target.device_id,
+        device_name=target.device_name, target_ip=target.address, target_port=22,
+        status="failed" if reason else "passed", tunnel_established=bool(address),
+        target_reachable=reachable, assigned_address=address, disconnected=grant.cleaned,
+        duration_ms=int(1000 * (time.monotonic() - started)), failure_stage=stage,
+        reason_code=reason, message=message,
+    )
+    audit.info("checkpoint test finished run=%s status=%s cleaned=%s", grant.run, result.status, grant.cleaned)
+    with lock:
+        grant.result = result
+
+    def expire():
+        with lock:
+            active.pop(grant.run, None)
+
+    timer = threading.Timer(60, expire)
+    timer.daemon = True
+    timer.start()
+
+
+def start_connectivity_test(request: Request, target: InteractiveTestTarget) -> VPNMFATestState:
+    user = identity(request)
+    origin = os.environ.get("ATLAS_CHECKPOINT_ORIGIN", "")
+    if not origin.startswith("https://"):
+        raise AtlasError(503, "checkpoint_disabled", "Check Point is disabled on this host")
+    if not user or request.headers.getlist("origin") != [origin]:
+        raise AtlasError(403, "authentication_denied", "Use the approved HTTPS administrator session")
+    grant = Grant(secrets.token_hex(16), user, target.connection, None, testing=True)
+    with lock:
+        if any(g.result is None for g in active.values()):
+            raise AtlasError(409, "vpn_test_busy", "Another Check Point session is in progress")
+        active[grant.run] = grant
+    try:
+        threading.Thread(target=_run_test, args=(grant, target), daemon=True).start()
+    except RuntimeError:
+        with lock:
+            active.pop(grant.run, None)
+        raise AtlasError(503, "checkpoint_unavailable", "Could not start the test") from None
+    return VPNMFATestState(operation_id=grant.run, state="connecting")
 
 
 def lookup(request, run):
@@ -164,6 +312,9 @@ def status(request: Request, run: str):
     grant = lookup(request, run)
     if not grant:
         return {"state": "IDLE"}
+    grant.last_poll = time.monotonic()
+    if grant.result is not None:
+        return {"state": "FINISHED", "result": grant.result.model_dump(mode="json")}
     c = grant.connection
     return dict(state=grant.state(), customer=c.tenant_slug, profile=c.name,
                 deadline=grant.deadline(), provider="Microsoft Entra ID")
@@ -172,7 +323,12 @@ def status(request: Request, run: str):
 @router.delete("/{run}/authentication")
 def cancel(request: Request, run: str):
     grant = lookup(request, run)
-    if grant and grant.state() not in ("COLLECTING", "VALIDATING_TUNNEL"):
+    if grant and grant.testing:
+        if request.headers.getlist("origin") != [os.environ.get("ATLAS_CHECKPOINT_ORIGIN")]:
+            raise AtlasError(403, "authentication_denied", "Access denied")
+        if grant.result is None:
+            grant.cancelled.set()
+    elif grant and grant.state() not in ("COLLECTING", "VALIDATING_TUNNEL"):
         grant.cancelled.set()
     return {"ok": True}
 
@@ -180,7 +336,7 @@ def cancel(request: Request, run: str):
 @router.websocket("/{run}/authentication/view")
 async def view(ws: WebSocket, run: str):
     origin = os.environ.get("ATLAS_CHECKPOINT_ORIGIN")
-    if not origin or ws.headers.getlist("origin") != [origin] or ws.query_params:
+    if not origin or not origin.startswith("https://") or ws.headers.getlist("origin") != [origin] or ws.query_params:
         return await ws.close(code=1008)
     try:
         grant = lookup(ws, run)
@@ -211,8 +367,11 @@ async def view(ws: WebSocket, run: str):
                 await writer.drain()
 
         async def monitor():
-            while grant.state() == "AUTHENTICATING" and lookup(ws, run) is grant:
-                await asyncio.sleep(.2)
+            try:
+                while grant.state() == "AUTHENTICATING" and lookup(ws, run) is grant:
+                    await asyncio.sleep(.2)
+            except AtlasError:
+                grant.cancelled.set()
 
         tasks = [asyncio.create_task(fn()) for fn in (send, receive, monitor)]
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

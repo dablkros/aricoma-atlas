@@ -13,6 +13,8 @@ class Element {
   }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   replaceChildren(...children) { this.options = children; this.value = children[0]?.value || ''; }
+  get selectedOptions() { return this.options.filter(option => option.value === this.value); }
+  async emit(event) { for (const fn of this.listeners[event] || []) await fn(); }
   setAttribute(k, v) { this.attributes[k] = v; }
   removeAttribute(k) { delete this.attributes[k]; }
   focus() { this.focused = true; }
@@ -25,17 +27,28 @@ const select = id => document.querySelector('#vpn-import-' + id);
 let settlePlan;
 let requestCount = 0;
 let payload;
+let assigned;
+let enabled = true;
+let method = 'vpn_example';
+const calls = [];
+const state = {authenticated: true};
+const location = {protocol: 'https:'};
 const context = vm.createContext({
-  document, Option: function(label, value) { return { label, value }; },
+  state, location, URLSearchParams, document, Option: function(label, value) { return { label, value }; },
   requireOperatorToken: () => true, operatorHeaders: () => ({}),
-  openVPNAssignment: () => {},
+  openVPNAssignment: values => { assigned = values; },
   apiRequest: async (url, options) => {
+    calls.push({url, options});
+    if (url.endsWith('/checkpoint/enabled')) return {enabled};
+    if (url.includes('/checkpoint/discover?')) return {method};
+    if (url.endsWith('/connections')) return options.body;
     if (url.endsWith('/plan')) {
       requestCount++; payload = options.body;
       return await new Promise(resolve => { settlePlan = resolve; });
     }
     if (url.endsWith('/apply')) return {connection_id:'vpn-viena',tenant_id:1};
-    return {tenants:[],vrfs:[]};
+    return {tenants:[{id:1,name:'Example'}],vrfs:[
+      {id:30,tenant_id:1,name:'Management'}, {id:31,tenant_id:2,name:'Other'}]};
   },
 });
 const app = fs.readFileSync(path.join(__dirname, '../atlas/static/app.js'), 'utf8');
@@ -84,5 +97,98 @@ vm.runInContext(app.slice(start, end), context);
   assert.equal(select('mfa').value, 'none');
   assert.equal(select('replace').checked, false);
   assert.match(select('message').textContent, /not been connected/);
-  console.log('VPN import state, validation, progress and Site handoff passed');
+  select('dialog').close();
+  await select('open').emit('click');
+  select('format').value = 'windows-xml';
+  await select('format').emit('change');
+  assert.equal(select('export-password-group').hidden, false);
+  select('password').value = 'previous-password';
+  select('export-password').value = 'previous-export';
+  select('replace').checked = true;
+  select('format').value = 'checkpoint-snx';
+  const before = calls.length;
+  location.protocol = 'http:';
+  await select('format').emit('change');
+  assert.match(select('message').textContent, /HTTPS/);
+  assert.equal(select('discover').disabled, true);
+  location.protocol = 'https:';
+  state.authenticated = false;
+  await select('format').emit('change');
+  assert.match(select('message').textContent, /administrator/);
+  assert.equal(calls.length, before);
+  state.authenticated = true;
+  enabled = false;
+  await select('format').emit('change');
+  assert.equal(select('discover').disabled, true);
+  assert.match(select('message').textContent, /disabled/);
+  enabled = true;
+  await select('format').emit('change');
+  for (const id of ['file-group','profile-group','login','replace-row','export-password-group','fct-group'])
+    assert.equal(select(id).hidden, true, id);
+  assert.equal(select('password').value, '');
+  assert.equal(select('export-password').value, '');
+  assert.equal(select('saml').hidden, false);
+  assert.equal(select('discover').disabled, false);
+  assert.equal(select('plan').disabled, true);
+  assert.equal(select('port').value, '443');
+  select('tenant').value = '1';
+  await select('tenant').emit('change');
+  assert.deepEqual(Array.from(select('vrf').options, x => x.value), ['', '30']);
+  select('vrf').value = '30';
+  select('name').value = 'Example VPN';
+  await select('name').emit('input');
+  assert.equal(select('id').value, 'example-vpn');
+  const startDiscovery = calls.length;
+  select('gateway').value = 'https://vpn.example.org';
+  await select('discover').emit('click');
+  assert.equal(select('gateway').attributes['aria-invalid'], 'true');
+  select('gateway').value = 'VPN.Example.org';
+  select('port').value = '65536';
+  await select('discover').emit('click');
+  assert.equal(select('port').attributes['aria-invalid'], 'true');
+  assert.equal(calls.length, startDiscovery);
+  select('port').value = '443';
+  method = '';
+  await select('discover').emit('click');
+  assert.equal(select('method').disabled, true);
+  assert.equal(select('apply').disabled, true);
+  method = 'vpn_example';
+  const review = async () => {
+    await select('discover').emit('click');
+    assert.equal(calls.at(-1).options.method, 'POST');
+    assert.equal(calls.at(-1).url, '/api/prophylaxis/runs/checkpoint/discover?profile=example-vpn&tenant=1&gateway=vpn.example.org&port=443');
+    assert.equal(select('method').options[1].value, method);
+    assert.equal(select('plan').disabled, true);
+    select('method').value = method;
+    await select('method').emit('change');
+    assert.equal(select('plan').disabled, false);
+    await select('plan').emit('click');
+    assert.match(select('review').textContent, /Management.*vpn.example.org:443.*vpn_example/);
+    assert.equal(select('apply').disabled, false);
+  };
+  await review();
+  for (const id of ['gateway','port','tenant','vrf','id']) {
+    await select(id).emit('input');
+    assert.equal(select('apply').disabled, true, id);
+    assert.equal(select('method').value, '', id);
+    await review();
+  }
+  await select('apply').emit('click');
+  assert.equal(calls.at(-1).url, '/api/v1/vpn/connections');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).options.body)), {
+    connection_id:'example-vpn', name:'Example VPN', tenant_id:1, management_vrf_id:30,
+    allowed_prefixes:[], driver:'checkpoint-snx', vendor:'checkpoint', protocol:'ipsec',
+    gateway_host:'vpn.example.org', gateway_port:443, auth_method:'interactive_saml',
+    administrative_status:'enabled', secret_ref:'vpn/connections/example-vpn',
+  });
+  assert.equal(calls.slice(startDiscovery).some(({url}) => url.includes('/forticlient/')), false);
+  await select('assign').emit('click');
+  assert.equal(assigned.connectionId, 'example-vpn');
+  assert.equal(assigned.tenantId, 1);
+  assert.equal(select('format').value, 'openvpn-config');
+  assert.equal(select('login').hidden, false);
+  assert.equal(select('file').accept, '.ovpn');
+  assert.equal(select('gateway').value, '');
+  assert.equal(select('saml').hidden, true);
+  console.log('VPN import, Check Point discovery, credential isolation and Site handoff passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

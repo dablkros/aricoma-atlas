@@ -12,6 +12,7 @@ import sys
 import time
 
 ROOT = Path("/run/atlas-checkpoint")
+POLICY_FILE = Path("/etc/atlas/checkpoint.json")
 LABEL = "org.aricoma.atlas.checkpoint"
 DOCKER = "/usr/bin/docker"
 
@@ -45,7 +46,7 @@ def launch(role, key, folder, network, uid):
 def lease(conn):
     conn.settimeout(5)
     request = json.loads(conn.makefile("rb").readline(4096))
-    policy = json.loads(Path("/etc/atlas/checkpoint.json").read_text())
+    policy = json.loads(POLICY_FILE.read_text())
     profile = policy["profiles"][request["profile"]]
     if request["gateway"] != profile["gateway"] or request["port"] != profile.get("port", 443):
         return
@@ -54,7 +55,13 @@ def lease(conn):
     if profile["admin"] != request["admin"] or not profile.get("approved"):
         return
     discovery = request.get("discover") is True
-    targets = profile["targets"] if discovery else request["targets"]
+    testing = "test_target" in request
+    if testing:
+        if discovery or "targets" in request or not isinstance(request["test_target"], str):
+            return
+        targets = [request["test_target"]]
+    else:
+        targets = profile["targets"] if discovery else request["targets"]
     if not targets or not set(targets) <= set(profile["targets"]):
         return
     key = secrets.token_hex(16)
@@ -89,9 +96,11 @@ def lease(conn):
         while time.monotonic() < deadline:
             if select.select([conn], [], [], 0.25)[0]:
                 return
-            if (folder / "failed").exists():
-                return
-            if (folder / "done").exists():
+            if (folder / "failed").exists() or (folder / "done").exists():
+                if testing:
+                    (folder / "failed").touch()
+                    # Give the owner a bounded window to read sanitized evidence.
+                    select.select([conn], [], [], 3)
                 return
             if state == "initial" and (folder / "filtered").exists():
                 browser = launch("browser", key, folder / "browser", network, "12001:12001")
@@ -100,8 +109,15 @@ def lease(conn):
             if state == "browser" and (folder / "authenticated").exists():
                 docker("rm", "-f", browser)
                 state = "validating"
-                deadline = time.monotonic() + 30
+                deadline = time.monotonic() + 45
             if state == "validating" and (folder / "validated").exists():
+                if testing:
+                    # Only publish success once the browser is gone and the worker
+                    # has verified the route, address and the single TCP target.
+                    if (folder / "address").is_file():
+                        (folder / "tested").touch()
+                        select.select([conn], [], [], 3)
+                    return
                 launch("collector", key, folder / "collector", network, "12002:12002")
                 state = "collecting"
                 deadline = time.monotonic() + 3600
@@ -114,6 +130,11 @@ def lease(conn):
             time.sleep(.2)
         cleanup()
         shutil.rmtree(folder)
+        if testing:
+            try:
+                conn.sendall(b"cleaned\n")
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

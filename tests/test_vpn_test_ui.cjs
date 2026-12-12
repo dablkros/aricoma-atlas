@@ -15,7 +15,7 @@ class Element {
   close() { this.open = false; }
 }
 
-const ids = ['OTP','OTPCode','OTPSubmit','Open','Dialog','Close','Tenant','Connection','Site','Device','Port','Run','Message',
+const ids = ['PortHelp','Cancel','OTP','OTPCode','OTPSubmit','Open','Dialog','Close','Tenant','Connection','Site','Device','Port','Run','Message',
   'Activity','ActivityTitle','ActivityDetail','Result','ResultTitle','Status','Tunnel','Target','Address','Cleanup','Detail'];
 const elements = {};
 for (const id of ids) elements['vpnTest' + id] = new Element();
@@ -28,12 +28,14 @@ const options = {
   devices:[{id:7,name:'SW01',site_id:20}],
 };
 const context = vm.createContext({
-  elements, state, Option:function(label,value){return {label,value};},
+  elements, state, location: {protocol:'https:'}, Option:function(label,value){return {label,value};},
   window:{setInterval,clearInterval},
   requireOperatorToken:()=>true, operatorHeaders:()=>({}), encodeURIComponent,
   apiRequest:async (url, request) => {
     calls.push([url,request]);
     if (url.includes('/assignments/options')) return options;
+    if (url.endsWith('/test') && options.connections[0].auth_method === 'interactive_saml')
+      return {operation_id:'a'.repeat(32), state:'connecting'};
     if (url.endsWith('/test')) return {
       status:'passed',tunnel_established:true,target_reachable:true,
       target_ip:'10.0.0.10',target_port:22,assigned_address:'100.64.0.2',
@@ -69,5 +71,43 @@ vm.runInContext(app.slice(start, end), context);
   assert.match(elements.vpnTestCleanup.textContent, /cleaned up/);
   assert.match(calls.at(-1)[0], /customer-vpn\/test$/);
   assert.equal(JSON.stringify(calls.at(-1)[1].body), JSON.stringify({device_id:7,target_port:22}));
+  options.connections[0].auth_method = 'interactive_saml';
+  elements.vpnTestPort.value = '443';
+  vm.runInContext('renderVPNTestSites()', context);
+  assert.equal(elements.vpnTestPort.value, '22');
+  assert.equal(elements.vpnTestPort.disabled, true);
+  elements.vpnTestSite.value = '20';
+  vm.runInContext('renderVPNTestDevices()', context);
+  elements.vpnTestDevice.value = '7';
+  vm.runInContext('updateVPNTestRun()', context);
+  assert.equal(elements.vpnTestRun.disabled, true);
+  state.authenticated = true;
+  vm.runInContext('updateVPNTestRun()', context);
+  assert.equal(elements.vpnTestRun.disabled, false);
+  let browser = false;
+  context.watchAuthentication = async (id, progress) => {
+    assert.equal(id, 'a'.repeat(32));
+    browser = true;
+    progress('AUTH_REQUIRED', () => {});
+    assert.equal(elements.vpnTestCancel.hidden, false);
+    assert.equal(elements.vpnTestTenant.disabled, true);
+    assert.match(elements.vpnTestActivityTitle.textContent, /Entra ID/);
+    progress('VALIDATING_TUNNEL', () => {});
+    assert.match(elements.vpnTestActivityTitle.textContent, /IPsec/);
+    progress('DISCONNECTING', () => {});
+    assert.equal(elements.vpnTestCancel.hidden, true);
+    return {status:'passed',tunnel_established:true,target_reachable:true,
+      target_ip:'192.0.2.1',target_port:22,assigned_address:'192.0.2.2',
+      disconnected:true,duration_ms:5000,message:'TCP checked.'};
+  };
+  await vm.runInContext('runVPNTest()', context);
+  assert.equal(browser, true);
+  assert.equal(elements.vpnTestStatus.textContent, 'Passed');
+  assert.equal(elements.vpnTestAddress.textContent, '192.0.2.2');
+  assert.match(elements.vpnTestTarget.textContent, /192.0.2.1:22 reachable/);
+  assert.equal(elements.vpnTestTenant.disabled, false);
+  assert.equal(elements.vpnTestCancel.hidden, true);
+  assert.equal(elements.vpnTestPort.disabled, true);
+  assert.equal(calls.filter(([url]) => url.endsWith('/test')).length, 2);
   console.log('VPN test picker, progress, result and cleanup UI passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });
