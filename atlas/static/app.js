@@ -137,8 +137,8 @@ const elements = {
   inventoryPlanMessage: document.querySelector("#inventory-plan-message"),
   inventoryPlanRows: document.querySelector("#inventory-plan-rows"),
   inventoryPlatformResolution: document.querySelector("#inventory-platform-resolution"),
-  inventoryPlatformModel: document.querySelector("#inventory-platform-model"),
-  inventoryPlatformValue: document.querySelector("#inventory-platform-value"),
+  inventoryPlatformGroups: document.querySelector("#inventory-platform-groups"),
+  inventoryPlatformCount: document.querySelector("#inventory-platform-count"),
   inventoryPlatformAssign: document.querySelector("#inventory-platform-assign"),
   inventoryDeviceTypeResolution: document.querySelector("#inventory-device-type-resolution"),
   inventoryDeviceTypeMessage: document.querySelector("#inventory-device-type-message"),
@@ -1390,6 +1390,7 @@ function renderInventoryPlan(result) {
       entry.row,
       entry.hostname || "—",
       entry.model || "—",
+      entry.platform || "—",
       entry.management_ip || "—",
       titleCase(entry.operation || "none"),
     ]) {
@@ -1409,21 +1410,7 @@ function renderInventoryPlan(result) {
     return row;
   }));
 
-  elements.inventoryPlatformResolution.hidden = platformIssues.length === 0;
-  elements.inventoryPlatformModel.replaceChildren(...platformIssues.map((issue) => (
-    new Option(
-      `Row ${issue.row} — ${issue.hostname} — ${issue.model} — ${titleCase(issue.reason)}`,
-      String(issue.row),
-    )
-  )));
-  elements.inventoryPlatformValue.replaceChildren(
-    new Option("Select a platform", ""),
-    ...state.inventoryPlatformOptions.map((platform) => new Option(
-      `${platform.manufacturer || "Generic"} — ${platform.name} (${platform.slug})`,
-      platform.slug,
-    )),
-  );
-  elements.inventoryPlatformAssign.disabled = platformIssues.length === 0;
+  renderInventoryPlatforms(platformIssues);
 
   elements.inventoryDeviceTypeResolution.hidden = issues.length === 0;
   elements.inventoryDeviceTypeUpload.hidden = uploadable.length === 0;
@@ -1449,6 +1436,7 @@ function renderInventoryPlan(result) {
 
 function setInventoryBusy(busy) {
   state.inventoryBusy = busy;
+  elements.inventoryPlatformGroups.inert = busy;
   for (const button of [
     elements.inventoryPlanButton,
     elements.inventoryRetry,
@@ -1579,15 +1567,75 @@ async function uploadInventoryDeviceType() {
   await planInventory();
 }
 
-async function assignInventoryPlatform() {
-  const row = elements.inventoryPlatformModel.value;
-  const platform = elements.inventoryPlatformValue.value;
-  if (!row || !platform) {
-    toast("Select an affected device and its verified platform.", "warning");
-    return;
+function renderInventoryPlatforms(issues) {
+  elements.inventoryPlatformResolution.hidden = !issues.length;
+  const container = elements.inventoryPlatformGroups;
+  container.replaceChildren();
+  const groups = new Map();
+  for (const issue of issues) {
+    const key = JSON.stringify([issue.manufacturer, issue.model.trim().toLowerCase()]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(issue);
   }
-  state.inventoryPlatformOverrides[row] = platform;
-  await planInventory();
+  const overrides = state.inventoryPlatformOverrides;
+  function updateCount() {
+    const selected = issues.filter(({ row }) => overrides[row]).length;
+    elements.inventoryPlatformCount.textContent = selected + " of " + issues.length + " devices selected";
+  }
+  for (const rows of groups.values()) {
+    const { manufacturer, model } = rows[0];
+    const options = state.inventoryPlatformOptions.filter((option) =>
+      !manufacturer || option.manufacturer?.toLowerCase() === manufacturer.toLowerCase());
+    const group = document.createElement("div");
+    group.className = "field-group";
+    function addSelect(parent, label, onChange) {
+      const field = document.createElement("label");
+      field.className = "field-group";
+      field.textContent = label;
+      const select = document.createElement("select");
+      select.append(new Option(options.length ? "Select a platform" : "No matching platform in NetBox", ""));
+      for (const option of options) select.append(new Option(option.name + " (" + option.slug + ")", option.slug));
+      select.disabled = !options.length;
+      select.addEventListener("change", () => {
+        onChange(select.value);
+        updateCount();
+      });
+      field.append(select);
+      parent.append(field);
+      return select;
+    }
+    function assign(row, value) {
+      if (value) overrides[row] = value;
+      else delete overrides[row];
+    }
+    const children = [];
+    const master = addSelect(group, model + " · " + (rows.length === 1 ? rows[0].hostname : rows.length + " devices"), (value) => {
+      for (const issue of rows) assign(issue.row, value);
+      for (const child of children) child.value = value;
+      master.options[0].textContent = "Select a platform";
+    });
+    function syncMaster() {
+      const values = new Set(rows.map(({ row }) => overrides[row] || ""));
+      master.value = values.size === 1 ? overrides[rows[0].row] || "" : "";
+      if (options.length) master.options[0].textContent = values.size > 1 ? "Mixed platforms" : "Select a platform";
+    }
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = rows.length > 1 ? "Review devices and set exceptions" : rows[0].hostname;
+    details.append(summary);
+    for (const issue of rows) {
+      const child = addSelect(details, "Row " + issue.row + " · " + issue.hostname + " · " + titleCase(issue.reason), (value) => {
+        assign(issue.row, value);
+        syncMaster();
+      });
+      child.value = overrides[issue.row] || "";
+      children.push(child);
+    }
+    syncMaster();
+    if (rows.length > 1) group.append(details);
+    container.append(group);
+  }
+  updateCount();
 }
 
 async function applyInventory() {
@@ -4008,7 +4056,7 @@ elements.inventoryClear.addEventListener("click", () => {
 elements.inventoryPlanButton.addEventListener("click", planInventory);
 elements.inventoryRetry.addEventListener("click", planInventory);
 elements.inventoryDeviceTypeUpload.addEventListener("click", uploadInventoryDeviceType);
-elements.inventoryPlatformAssign.addEventListener("click", assignInventoryPlatform);
+elements.inventoryPlatformAssign.addEventListener("click", planInventory);
 elements.inventoryDeviceTypeModel.addEventListener("change", updateInventoryDeviceTypeFilename);
 elements.inventoryDeviceTypeYaml.addEventListener("input", () => setInventoryDeviceTypeError());
 elements.inventoryApplyConfirm.addEventListener("change", () => {
@@ -4022,6 +4070,7 @@ elements.inventoryTable.addEventListener("input", () => {
   resetInventoryPlan();
 });
 elements.inventoryTenant.addEventListener("change", async () => {
+  state.inventoryPlatformOverrides = {};
   resetInventoryPlan();
   try {
     await loadInventoryImportSites();
@@ -4030,6 +4079,9 @@ elements.inventoryTenant.addEventListener("change", async () => {
     toast(error.safeMessage || "Site list is unavailable for this tenant.", "error");
   }
 });
-elements.inventorySite.addEventListener("change", resetInventoryPlan);
+elements.inventorySite.addEventListener("change", () => {
+  state.inventoryPlatformOverrides = {};
+  resetInventoryPlan();
+});
 
 refreshAdminSession({ prompt: true }).finally(loadDashboard);

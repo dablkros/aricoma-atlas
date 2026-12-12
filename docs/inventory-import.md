@@ -61,9 +61,8 @@ devices** a vykoná tento kontrolovaný postup:
 4. vyrieši všetky riadky `INVALID`, `CONFLICT` alebo `ERROR`;
 5. ak chýba Device Type, vloží jeho YAML priamo v okne; Atlas ho schémovo
    overí, uloží do chráneného runtime katalógu a automaticky zopakuje plán;
-6. ak Device Type nemá overenú predvolenú platformu, vyberie platformu pre
-   konkrétny riadok; Atlas povolí iba platformu rovnakého výrobcu a zopakuje
-   dry-run;
+6. vyberie platformy po modeloch, prípadné výnimky nastaví po rozbalení
+   skupiny a jedným **Retry dry-run for all devices** overí celý výber;
 7. skontroluje presný výsledok, označí potvrdzovacie pole a až potom použije
    **Apply approved plan**.
 
@@ -116,10 +115,16 @@ Device Type sa rozlišuje ako jednoznačná presná zhoda modelu alebo
 nakonfigurovaného aliasu. Ak má Device Type overenú
 `DeviceType.default_platform`, importer ju použije a explicitná odlišná
 platforma je konflikt. Ak predvolená platforma chýba, import sa zastaví s
-`platform_not_selected`; operátor musí vybrať platformu pre konkrétny riadok v
+`platform_not_selected`; operátor môže vybrať platformu pre model alebo riadok v
 Operations UI alebo ju uviesť v stĺpci `Platform`. Zvolená platforma musí mať
 rovnakého výrobcu ako Device Type. Atlas preto neodhaduje napríklad NX-OS verzus
 ACI iba z názvu Nexus zariadenia.
+
+Pre Nexus 93360YC-FX2 vyber podľa nasadenia NX-OS alebo ACI. Pri F5 BIG-IP
+r4800 rozlišuj správu fyzického systému (`f5os-a`) a BIG-IP tenanta
+(`f5-big-ip-tmos`). Pozri [F5 rSeries 1.8.4](https://techdocs.f5.com/en-us/f5os-a-1-8-4/f5-rseries-systems-administration-configuration/title-tenant-management.html).
+Check Point SN2410 z dodanej definície MHO-140, Smart-1 600-M, SG9700 a
+SG9700-PLUS majú v katalógu predvolenú platformu `checkpoint-gaia`.
 
 Pri už existujúcom Device s prázdnou platformou dry-run zobrazí operáciu
 `ASSIGN_PLATFORM` a Apply doplní iba platformu. Neprázdnu existujúcu platformu

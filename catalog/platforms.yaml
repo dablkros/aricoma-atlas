@@ -26,6 +26,8 @@ platforms:
   aruba-aos-cx: {name: Aruba AOS-CX, manufacturer: HPE}
   aruba-aos-switch: {name: Aruba AOS-Switch, manufacturer: HPE}
   checkpoint-gaia: {name: Check Point Gaia, manufacturer: Check Point}
+  f5-big-ip-tmos: {name: F5 BIG-IP TMOS, manufacturer: F5}
+  f5os-a: {name: F5OS-A, manufacturer: F5}
   checkpoint-gaia-embedded: {name: Check Point Gaia Embedded, manufacturer: Check Point}
 
 # Explicit fields avoid confusing filenames, display models and slugs.
@@ -65,7 +67,7 @@ platform_mappings:
       platform: cisco-catalyst-1200
     - slugs: ['cisco-c1300-*', 'cisco-c1300x-*']
       platform: cisco-catalyst-1300
-    # No Nexus selected by the current manifest; do not assume N9K implies NX-OS (ACI).
+    # Nexus NX-OS vs ACI and rSeries F5OS-A vs BIG-IP require explicit selection.
   Fortinet:
     - slugs: ['fortinet-fg-*', 'fortinet-fgr-*', 'fortinet-fortigate-7081f', 'fortinet-fortigate-7121f']
       platform: fortios
@@ -142,6 +144,7 @@ platform_mappings:
   Check Point:
     - slugs:
         - 'check-point-mho-140'
+        - 'sn2410'
         - 'check-point-mho-175'
         - 'check-point-quantum-lightspeed-qls250'
         - 'check-point-sg3600'

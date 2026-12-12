@@ -671,7 +671,11 @@ class InventoryImporter:
                     and not isinstance(device_type_id, bool)
                     and device_type_id < 0
                 )
+                manufacturer = device_type.get("manufacturer")
+                if isinstance(manufacturer, dict):
+                    base["manufacturer"] = manufacturer.get("name")
                 platform = self._resolve_platform(row, device_type)
+                base["platform"] = platform.get("slug") or platform.get("name")
                 role = self._resolve_role(row, device_type, platform)
                 vrf_label = row.vrf or vrf_override or self.management_vrf_name(tenant)
                 vrf = self._resolve_vrf(vrf_label, tenant)

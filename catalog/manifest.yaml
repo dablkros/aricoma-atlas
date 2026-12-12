@@ -45,6 +45,7 @@ vendors:
         - "C9300X-*.yaml"
 
         - "C9500-*.yaml"
+        - "N9K-C93360YC-FX2.yml"
         - "C9500X-*.yaml"
         - "Catalyst-9500X-*.yaml"
 
@@ -105,6 +106,9 @@ vendors:
         - "Aruba-3810M-*.yaml"
         - "Aruba-5406R-*.yaml"
         - "Aruba-5412R-*.yaml"
+
+  F5:
+    mode: local
 
   Check Point:
 

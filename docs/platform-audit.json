@@ -5,10 +5,10 @@
     "stage": "beta"
   },
   "upstream_commit": "517549215455824be5e3b89965353fd2210cc20c",
-  "local_device_types_sha256": "d00d759996b6d4322fd49b7c7d07d686aa5960c070e2dbeee2d505db547904fe",
+  "local_device_types_sha256": "7ba2d60dadf07c0bd507df24285fcdafd16aca872750b045335c065ae3184e4e",
   "vendors": {
     "Cisco": {
-      "count": 282,
+      "count": 283,
       "patterns": [
         "CBS*.yaml",
         "CBS*.yml",
@@ -30,6 +30,7 @@
         "C9300LM-*.yaml",
         "C9300X-*.yaml",
         "C9500-*.yaml",
+        "N9K-C93360YC-FX2.yml",
         "C9500X-*.yaml",
         "Catalyst-9500X-*.yaml",
         "C1200-*.yaml",
@@ -87,8 +88,12 @@
         "Aruba-5412R-*.yaml"
       ]
     },
+    "F5": {
+      "count": 1,
+      "patterns": []
+    },
     "Check Point": {
-      "count": 41,
+      "count": 44,
       "patterns": [
         "MHO-140.yaml",
         "MHO-175.yaml",
@@ -134,15 +139,15 @@
       ]
     }
   },
-  "total": 905,
-  "platform_mapping_sha256": "b1e3db1d615090b4796e6dfd4f4b151de6c4bedee7825320bdf96beec9b79e71",
+  "total": 910,
+  "platform_mapping_sha256": "7acf4db52e54b5f6f0c23625f15ac2e2139c883557dff8e43fd4610569613c05",
   "platforms": {
-    "mapped": 709,
-    "unmapped": 196,
+    "mapped": 712,
+    "unmapped": 198,
     "by_platform": {
       "aruba-aos-cx": 68,
       "aruba-aos-switch": 41,
-      "checkpoint-gaia": 25,
+      "checkpoint-gaia": 28,
       "checkpoint-gaia-embedded": 16,
       "cisco-catalyst-1200": 4,
       "cisco-catalyst-1300": 36,
@@ -159,6 +164,11 @@
       "sophos-sfos": 16
     },
     "unmapped_device_types": [
+      {
+        "manufacturer": "Cisco",
+        "model": "Nexus 93360YC-FX2",
+        "slug": "cisco-n9k-c93360yc-fx2"
+      },
       {
         "manufacturer": "Cisco",
         "model": "RV220W",
@@ -1138,6 +1148,11 @@
         "manufacturer": "Juniper",
         "model": "SRX650",
         "slug": "juniper-srx650"
+      },
+      {
+        "manufacturer": "F5",
+        "model": "BIG-IP r4800",
+        "slug": "f5-big-ip-r4800"
       }
     ]
   }

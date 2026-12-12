@@ -39,6 +39,8 @@ class RowResult:
     status: ImportStatus
     reason: str | None = None
     object_ids: dict[str, int] = field(default_factory=dict)
+    manufacturer: str | None = None
+    platform: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         value = asdict(self)

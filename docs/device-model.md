@@ -50,9 +50,9 @@ The reviewed catalog uses names such as `Catalyst 9500-48Y4C`, `FortiGate 60F` a
 
 **Fact (reproducible catalog audit):** pinned upstream
 `517549215455824be5e3b89965353fd2210cc20c` plus the reviewed local
-`CBS350-12XT` supplement selects 282 Cisco, 162 Fortinet, 290 Juniper, 21
-Sophos, 109 HPE Aruba switch and 41 Check Point types: 905 total,
-**709 mapped / 196 unmapped**. Cisco includes four pinned C1200 and 36 pinned
+supplements select 283 Cisco, 162 Fortinet, 290 Juniper, 21
+Sophos, 109 HPE Aruba switch, 1 F5 and 44 Check Point types: 910 total,
+**712 mapped / 198 unmapped**. Cisco includes four pinned C1200 and 36 pinned
 C1300/C1300X definitions. The HPE selection is
 intentionally limited to 68 AOS-CX and 41 AOS-Switch definitions; it does not
 import HPE servers, storage, AP/IAP, mobility controllers, Instant On,
@@ -85,13 +85,14 @@ build report contains every unmapped model.
 | Sophos SD-RED | `sophos-red` | 2 | unsupported/unmapped |
 | Aruba AOS-CX | `aruba-aos-cx` | 68 | `aoscx` |
 | Aruba AOS-Switch | `aruba-aos-switch` | 41 | `procurve` |
-| Check Point Gaia | `checkpoint-gaia` | 25 | `gaiaos` |
+| F5 BIG-IP TMOS / F5OS-A | `f5-big-ip-tmos` / `f5os-a` | 0 | unsupported/unmapped |
+| Check Point Gaia | `checkpoint-gaia` | 28 | `gaiaos` |
 | Check Point Gaia Embedded | `checkpoint-gaia-embedded` | 16 | unsupported/unmapped |
 
-Twenty-five platform objects are prepared by a complete bootstrap. Actual
+Twenty-seven platform objects are prepared by a complete bootstrap. Actual
 create/existing counts depend on the target NetBox and are printed by its
 dry-run. NX-OS and ACI are available for an explicitly configured Device, but
-no Nexus is selected by the current manifest, so there is no broad N9K rule.
+the selected Nexus 93360YC-FX2 has no default platform.
 An N9K name alone does not settle NX-OS versus ACI. C1200 and C1300/C1300X use
 their own firmware platform identities and are not labeled IOS, IOS XE or CBS.
 Those identities do not imply a working Oxidized, Ansible or Zabbix driver.
@@ -208,9 +209,9 @@ sudo atlasctl status
 ```
 
 `atlasctl deploy` invokes the existing NetBox bootstrap with `--apply`. The
-expected catalog-build lines are `Check Point 41 device types`,
-`checkpoint-gaia: 25`, `checkpoint-gaia-embedded: 16`, and `Platform mapped:
-709; unmapped: 196`. The platform create/existing counts depend on the target
+expected catalog-build lines are `Check Point 44 device types`,
+`checkpoint-gaia: 28`, `checkpoint-gaia-embedded: 16`, and `Platform mapped:
+712; unmapped: 198`. The platform create/existing counts depend on the target
 NetBox. In NetBox, verify manufacturer `Check Point`, both platform slugs, and
 the imported Device Type defaults. Existing Devices are not changed.
 

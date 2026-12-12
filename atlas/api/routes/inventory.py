@@ -309,6 +309,7 @@ def _execute(body: InventoryTableRequest, request: Request, *, apply: bool) -> d
                 "row": row["row"],
                 "hostname": row["hostname"],
                 "model": row["model"],
+                "manufacturer": row.get("manufacturer"),
                 "reason": reason,
             })
         if not reason.startswith("device_type_"):

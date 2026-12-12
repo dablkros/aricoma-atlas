@@ -143,7 +143,8 @@ def main():
 
         patterns = collect_patterns(config)
 
-        if not patterns:
+        local_sources = local_device_type_files(vendor)
+        if not patterns and not (config.get("mode") == "local" and local_sources):
             print(f"[ERROR] No include patterns defined for {vendor}")
             sys.exit(1)
 
@@ -164,7 +165,6 @@ def main():
         destination = BUILD / vendor
         destination.mkdir(parents=True, exist_ok=True)
 
-        local_sources = local_device_type_files(vendor)
         output_names = set()
         for source in [*sorted(selected), *local_sources]:
             output_name = source.with_suffix(".yaml").name

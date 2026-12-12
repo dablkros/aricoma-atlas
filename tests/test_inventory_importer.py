@@ -130,6 +130,62 @@ class InventoryImporterTests(unittest.TestCase):
         values.update(changes)
         return InventoryRow(**values)
 
+    def test_batch_platform_review_for_mixed_inventory(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import yaml
+        from atlas.api.routes import inventory
+        from atlas.api.schemas.inventory import InventoryTableRequest
+        from atlas.platforms import default_platform, load_platform_config
+
+        root = Path(__file__).resolve().parents[1] / "catalog"
+        config = load_platform_config()
+        objects = self.client.objects
+        platforms = {
+            slug: {"id": i, "slug": slug, "manufacturer": {"name": entry["manufacturer"]}}
+            for i, (slug, entry) in enumerate(config["platforms"].items(), 100)
+        }
+        objects["/api/dcim/platforms/"] = list(platforms.values())
+        roles = yaml.safe_load((root / "baseline/device_roles.yaml").read_text())["device_roles"]
+        objects["/api/dcim/device-roles/"] = [dict(role, id=i) for i, role in enumerate(roles, 1)]
+        types = objects["/api/dcim/device-types/"] = []
+        lines = ["Hostname,Hardware model,Management IP,Device Role"]
+        for model, count, role in [
+            ("N9K-C93360YC-FX2", 4, "Switch"), ("C9500-48Y4C", 2, "Switch"),
+            ("C9300L-24P-4G", 1, "Switch"), ("C9200L-24T-4X", 10, "Switch"),
+            ("Smart-1 600-M", 4, "Management Appliance"), ("SN2410", 4, "Switch"),
+            ("SG9700-PLUS", 2, "Firewall"), ("F5 BIG-IP r4800", 4, "Load Balancer"),
+        ]:
+            if model.startswith(("C9", "N9")):
+                data = {"manufacturer": "Cisco", "slug": "cisco-" + model.lower(), "model": model}
+            else:
+                filename = model.removeprefix("F5 ").replace(" ", "-") + ".yaml"
+                data = yaml.safe_load(next((root / "device-types").glob("*/" + filename)).read_text())
+            types.append(dict(data, id=len(types)+1, manufacturer={"name": data["manufacturer"]},
+                              default_platform=platforms.get(default_platform(data, config))))
+            for _ in range(count):
+                n = len(lines)
+                lines.append(f"device-{n},{model},192.0.2.{n},{role}")
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+            dependencies=SimpleNamespace(netbox=self.client))))
+        body = InventoryTableRequest(table="\n".join(lines), site=self.site_br["slug"])
+        with patch.object(inventory, "load_inventory_config", return_value=self.config):
+            first = inventory._execute(body, request, apply=False)
+            self.assertFalse(first["apply_allowed"])
+            self.assertEqual(len(first["platform_issues"]), 8)
+            choices = {"Cisco": "cisco-nxos", "F5": "f5-big-ip-tmos"}
+            body.platform_overrides = {
+                str(issue["row"]): choices[issue["manufacturer"]] for issue in first["platform_issues"]
+            }
+            body.platform_overrides["2"] = "cisco-aci"
+            second = inventory._execute(body, request, apply=False)
+        self.assertTrue(second["apply_allowed"], second["report"]["summary"])
+        self.assertEqual(second["report"]["summary"]["CREATE"], 31)
+        self.assertEqual(second["report"]["rows"][0]["platform"], "cisco-aci")
+        self.assertNotEqual(first["plan_hash"], second["plan_hash"])
+        self.assertEqual(self.client.writes, [])
+
     def test_01_create_tenant(self):
         self.client.objects["/api/tenancy/tenants/"].clear()
         tenant, operation = self.importer.ensure_tenant("New Customer", apply=True)

@@ -200,28 +200,29 @@ Deklarovaná kombinácia pre tento deployment:
 
 | Výrobca | Device Types |
 |---|---:|
-| Cisco | 282 |
+| Cisco | 283 |
 | Fortinet | 162 |
 | Juniper | 290 |
 | Sophos | 21 |
 | HPE Aruba switches | 109 |
-| Check Point | 41 |
-| **Spolu** | **905** |
+| Check Point | 44 |
+| F5 | 1 |
+| **Spolu** | **910** |
 
 ## Component templates
 
 | Typ komponentu | Počet |
 |---|---:|
-| Console ports | 1 295 |
+| Console ports | 1 303 |
 | Console server ports | 5 |
-| Power ports | 540 |
-| Interfaces | 29 333 |
+| Power ports | 546 |
+| Interfaces | 29 535 |
 | Rear ports | 2 |
 | Front ports | 0 |
-| Module bays | 2 039 |
+| Module bays | 2 048 |
 | Device bays | 2 |
 | Power outlets | 4 |
-| **Spolu** | **33 220** |
+| **Spolu** | **33 445** |
 
 ---
 
@@ -2317,14 +2318,15 @@ Manifest obsahuje:
 Aktuálny katalóg:
 
 ```text
-Cisco       282
+Cisco       283
 Fortinet    162
 Juniper     290
 Sophos       21
 HPE         109
-Check Point  41
+Check Point  44
+F5            1
 ----------------
-Spolu       905
+Spolu       910
 ```
 
 ---
@@ -2442,7 +2444,7 @@ NetBox Community Device Type Library     catalog/device-types/
                                │
                                ▼
                       Atlas Device Catalog
-                         905 Device Types
+                         910 Device Types
                 │
          ┌──────┴──────┐
          │             │
@@ -2867,7 +2869,7 @@ Príklad katalógu:
 
 ```text
 Device Types
-Existing: 905
+Existing: 910
 Missing:  0
 ```
 
@@ -2875,8 +2877,8 @@ Component templates:
 
 ```text
 TOTAL COMPONENTS
-catalog=33220
-existing=33220
+catalog=33445
+existing=33445
 missing=0
 ```
 
@@ -2969,18 +2971,18 @@ Kontroluje napríklad:
 Aktuálne overený stav:
 
 ```text
-Device Types: 905
+Device Types: 910
 ```
 
 Component coverage:
 
 ```text
-console-ports         1295
+console-ports         1303
 console-server-ports     5
-power-ports            540
-interfaces           29333
+power-ports            546
+interfaces           29535
 rear-ports               2
-module-bays            2039
+module-bays            2048
 device-bays               2
 power-outlets             4
 ```

@@ -1,0 +1,44 @@
+# (c) 2026 NetBox Labs, Inc.
+# Licensed under the NetBox Limited Use License v1.0
+# https://netboxlabs.com/ndx/license
+# Community DTL portions licensed under Apache 2.0:
+# https://github.com/netbox-community/devicetype-library
+---
+manufacturer: Check Point
+model: Smart-1 600-M
+slug: check-point-smart-1-600-m
+part_number: CPAP-NGSM600M-PLUS
+u_height: 1
+is_full_depth: true
+airflow: front-to-rear
+comments: '[Check Point Smart-1 Platform Datasheet](https://www.checkpoint.com/downloads/products/smart-1-security-management-platform-datasheet.pdf)'
+interfaces:
+- name: eth1
+  label: '1'
+  type: 1000base-t
+- name: eth2
+  label: '2'
+  type: 1000base-t
+- name: eth3
+  label: '3'
+  type: 1000base-t
+- name: Mgmt
+  label: MGMT
+  type: 1000base-t
+  mgmt_only: true
+- name: lom
+  label: LOM
+  type: 1000base-t
+  mgmt_only: true
+console-ports:
+- name: Console1
+  type: rj-45
+power-ports:
+- name: PSU1
+  type: iec-60320-c14
+- name: PSU2
+  type: iec-60320-c14
+module-bays:
+- name: Line card 1
+  position: '1'
+description: Quantum Smart-1 600-M Security Management Appliance
