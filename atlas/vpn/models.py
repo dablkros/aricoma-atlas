@@ -10,11 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 
 
 VPNVendor = Literal["fortinet", "checkpoint", "generic"]
-VPNProtocol = Literal["ipsec-ikev2", "ssl-vpn", "wireguard", "openvpn"]
+VPNProtocol = Literal["ipsec", "ipsec-ikev2", "ssl-vpn", "wireguard", "openvpn"]
 VPNDriver = Literal[
     "strongswan", "openfortivpn", "forticlient", "checkpoint-snx", "wireguard", "openvpn"
 ]
 VPNAuthMethod = Literal[
+    "interactive_saml",
     "username_password",
     "certificate",
     "psk",
@@ -94,6 +95,16 @@ class VPNConnectionCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_secret_reference(self):
+        if self.protocol == "ipsec" or self.auth_method == "interactive_saml":
+            if (self.vendor, self.driver, self.protocol, self.auth_method) != (
+                "checkpoint", "checkpoint-snx", "ipsec", "interactive_saml"
+            ):
+                raise ValueError("Invalid Check Point profile")
+            from atlas.vpn.checkpoint import CheckpointError, hostname
+            try:
+                hostname(self.gateway_host)
+            except CheckpointError:
+                raise ValueError("Check Point requires a DNS name") from None
         expected = f"vpn/connections/{self.connection_id}"
         if self.secret_ref != expected:
             raise ValueError(f"secret_ref must be {expected}")
@@ -145,7 +156,7 @@ class VPNValidationResult(BaseModel):
     connection_id: str
     tenant_id: int = Field(gt=0)
     management_vrf_id: int = Field(gt=0)
-    secret_available: Literal[True]
+    secret_available: Literal[True] | None
     administrative_status: VPNAdministrativeStatus
     runtime_status: Literal["not_deployed"]
     validation_status: Literal["valid"]

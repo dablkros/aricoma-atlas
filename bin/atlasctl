@@ -38,6 +38,7 @@ Usage:
   sudo atlasctl zabbix credentials
   sudo atlasctl zabbix logs [docker compose logs options]
   sudo atlasctl integrations cisco test
+  sudo atlasctl vpn checkpoint-status
   sudo atlasctl vpn list [--tenant-id ID]
   sudo atlasctl vpn show CONNECTION_ID
   sudo atlasctl vpn resolve --device-id ID [--tenant-id ID]
@@ -588,6 +589,10 @@ main() {
         vpn)
             shift
             case "${1:-}" in
+                checkpoint-status)
+                    systemctl is-active atlas-checkpoint.socket || true
+                    docker ps --filter label=org.aricoma.atlas.checkpoint --format '{{.Image}} {{.Status}}'
+                    ;;
                 list|show|resolve|validate)
                     run_python_as_atlas "${ATLAS_ROOT}/scripts/vpn_cli.py" "$@"
                     ;;

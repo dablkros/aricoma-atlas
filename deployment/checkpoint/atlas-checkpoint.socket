@@ -1,0 +1,11 @@
+[Unit]
+Description=Atlas restricted Check Point leases
+[Socket]
+ListenStream=/run/atlas-checkpoint/control
+DirectoryMode=0711
+SocketMode=0600
+SocketUser=atlas
+Accept=yes
+MaxConnections=1
+[Install]
+WantedBy=sockets.target

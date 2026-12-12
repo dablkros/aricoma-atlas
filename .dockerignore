@@ -11,6 +11,10 @@
 !deployment/
 !deployment/backend/
 !deployment/backend/Dockerfile
+!deployment/checkpoint/
+!deployment/checkpoint/*.py
+!deployment/vpn/
+!deployment/vpn/snx-linux.json
 
 atlas/**/__pycache__/
 atlas/**/*.pyc

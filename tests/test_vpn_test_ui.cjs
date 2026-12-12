@@ -15,7 +15,7 @@ class Element {
   close() { this.open = false; }
 }
 
-const ids = ['Open','Dialog','Close','Tenant','Connection','Site','Device','Port','Run','Message',
+const ids = ['OTP','OTPCode','OTPSubmit','Open','Dialog','Close','Tenant','Connection','Site','Device','Port','Run','Message',
   'Activity','ActivityTitle','ActivityDetail','Result','ResultTitle','Status','Tunnel','Target','Address','Cleanup','Detail'];
 const elements = {};
 for (const id of ids) elements['vpnTest' + id] = new Element();
@@ -44,7 +44,7 @@ const context = vm.createContext({
 });
 const app = fs.readFileSync(path.join(__dirname, '../atlas/static/app.js'), 'utf8');
 const start = app.indexOf('function resetVPNTestResult()');
-const end = app.indexOf('for (const input of [', start);
+const end = app.indexOf('elements.prophylaxisExplorerOpen.addEventListener', start);
 assert.ok(start >= 0 && end > start);
 vm.runInContext(app.slice(start, end), context);
 

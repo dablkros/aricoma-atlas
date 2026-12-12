@@ -33,6 +33,7 @@ class CollectorRequest(BaseModel):
     credentials: dict
     telnet_fallback_port: int | None = Field(default=None, ge=1, le=65535)
     device_model: str | None = Field(default=None, max_length=255)
+    collection_profile: str | None = Field(default=None, max_length=100)
     raw_mode: str | None = Field(default=None, pattern="^(identity|full_collection)$")
 
 
@@ -101,6 +102,10 @@ def health() -> dict:
 @app.post("/v1/execute")
 def execute(body: CollectorRequest, authorization: str | None = Header(default=None)) -> dict:
     _authorized(authorization)
+    return collect(body)
+
+
+def collect(body: CollectorRequest) -> dict:
     profile = registry.resolve(body.platform)
     if body.platform == "fortios" and body.transport == "ssh":
         profile = FORTIOS_SSH_PROFILE
@@ -113,6 +118,7 @@ def execute(body: CollectorRequest, authorization: str | None = Header(default=N
         telnet_fallback_port=body.telnet_fallback_port,
         device_model=body.device_model,
         raw_mode=body.raw_mode,
+        collection_profile=body.collection_profile,
     )
     return result.model_dump(mode="json")
 

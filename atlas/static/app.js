@@ -2559,6 +2559,9 @@ async function launchProphylaxisRun() {
       headers: prophylaxisHeaders(),
     });
     renderProphylaxisRun();
+    if (state.authenticated && location.protocol === "https:") {
+      watchAuthentication(state.prophylaxisRun.run_id);
+    }
     window.setTimeout(pollProphylaxisRun, 500);
   } catch (error) {
     elements.prophylaxisRun.disabled = false;

@@ -80,7 +80,7 @@ class VPNSessionClient(_Client):
 class VPNAnsibleBackend(_Client):
     def execute(self, *, host, port, profile, collector_id=None, check_id,
                 credentials, telnet_fallback_port=None, device_model=None,
-                raw_mode=None):
+                raw_mode=None, collection_profile=None):
         data = self._request("POST", "/v1/execute", json={
             "host": host, "port": port, "platform": profile.slug,
             "transport": profile.transport,
@@ -90,6 +90,7 @@ class VPNAnsibleBackend(_Client):
             "telnet_fallback_port": telnet_fallback_port,
             "device_model": device_model,
             "raw_mode": raw_mode,
+            **({"collection_profile": collection_profile} if collection_profile else {}),
         })
         return RawCollectorResult.model_validate(data)
 

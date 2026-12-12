@@ -184,6 +184,16 @@ class VPNRegistryService:
                 )
             )
         )
+        if connection.auth_method == "interactive_saml":
+            return {
+                "connection_id": connection.connection_id,
+                "tenant_id": connection.tenant_id,
+                "management_vrf_id": connection.management_vrf_id,
+                "secret_available": None,
+                "administrative_status": connection.administrative_status,
+                "runtime_status": "not_deployed",
+                "validation_status": "valid",
+            }
         try:
             metadata = self.openbao.read_secret_metadata(connection.secret_ref)
         except DependencyError as exc:

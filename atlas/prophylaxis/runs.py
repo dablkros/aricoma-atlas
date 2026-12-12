@@ -330,6 +330,14 @@ class DeviceFactsRunService:
                     for management_ip in (self._identity(device)[2],)
                     if management_ip is not None
                 )
+                if getattr(connection, "driver", None) == "checkpoint-snx":
+                    from atlas.vpn.interactive import session
+                    if len(target_ips) != len(members):
+                        raise ValueError("Missing management target")
+                    with session(connection, tuple(dict.fromkeys(target_ips))) as collector:
+                        results = self._collect_parallel(members, backend=collector)
+                    collected.extend(results)
+                    continue
                 session_id = self.vpn_session.open(
                     connection,
                     target_ips=tuple(dict.fromkeys(target_ips)),

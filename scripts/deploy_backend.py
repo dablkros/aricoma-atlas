@@ -849,6 +849,13 @@ def prepare_runtime(
             "ATLAS_ZABBIX_URL": "http://atlas-zabbix-web:8080/api_jsonrpc.php",
             "ATLAS_ZABBIX_UI_URL": ui_urls["zabbix"],
         })
+    checkpoint_origin = Path("/etc/atlas/checkpoint-origin")
+    if checkpoint_origin.is_file():
+        origin = checkpoint_origin.read_text().strip()
+        if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", origin):
+            raise ValueError("Invalid Check Point origin")
+        environment["ATLAS_CHECKPOINT_ORIGIN"] = origin
+        volumes.append("/run/atlas-checkpoint:/run/atlas-checkpoint:ro")
     service_networks = {"openbao": {}, "netbox": {}, "vpn_control": {}}
     external_networks = {
         "openbao": {"external": True, "name": OPENBAO_NETWORK},

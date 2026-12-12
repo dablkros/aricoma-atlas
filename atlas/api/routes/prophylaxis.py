@@ -177,7 +177,14 @@ def launch_device_facts_run(
             "prophylaxis_run_store_unavailable",
             "The Profylaxia run could not be created",
         ) from None
-    background.add_task(service.run, run.run_id)
+    from atlas.vpn.interactive import identity, owned_run
+    import os
+    origin = os.environ.get("ATLAS_CHECKPOINT_ORIGIN")
+    user = identity(request) if origin and request.headers.get("origin") == origin else None
+    if user:
+        background.add_task(owned_run, service, run.run_id, user)
+    else:
+        background.add_task(service.run, run.run_id)
     return run
 
 

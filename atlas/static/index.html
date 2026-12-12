@@ -5,8 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
     <title>Aricoma Atlas — Operations</title>
-    <link rel="stylesheet" href="/static/styles.css?v=20261031-2">
-    <script src="/static/app.js?v=20261031-2" defer></script>
+    <link rel="stylesheet" href="/static/styles.css?v=20261212-1">
+    <script src="/static/auth-browser.js" defer></script>
+    <script src="/static/app.js?v=20261212-1" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
@@ -126,6 +127,7 @@
           <button id="inventory-structure-open" class="button button-primary" type="button">Manage tenants &amp; sites</button>
           <button id="inventory-import-open" class="button button-primary" type="button">Import devices</button>
           <button id="credential-onboarding-open" class="button button-primary" type="button">Onboard credentials</button>
+          <button id="checkpoint-open" class="button" type="button" hidden>Check Point VPN</button>
           <button id="vpn-assignment-open" class="button button-primary" type="button">Assign VPN connections</button>
           <button id="vpn-import-open" class="button button-primary" type="button">Import VPN profile</button>
           <button id="vpn-test-open" class="button button-primary" type="button">Test VPN</button>
@@ -912,5 +914,28 @@
     </dialog>
 
     <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-  </body>
+  <dialog>
+  <form id="checkpoint-profile">
+    <h2>Check Point · Interactive SAML</h2>
+    <p>Use a Site profile approved by the host administrator. No Microsoft credentials are stored.</p>
+    <p><label>Profile ID <input name="connection_id" required pattern="[a-z0-9]+(-[a-z0-9]+)*"></label></p>
+    <p><label>Name <input name="name" required></label></p>
+    <p><label>NetBox tenant ID <input name="tenant_id" required type="number" min="1"></label></p>
+    <p><label>Management VRF ID <input name="management_vrf_id" required type="number" min="1"></label></p>
+    <p><label>Gateway FQDN <input name="gateway_host" required></label>
+    <label>Port <input name="gateway_port" type="number" min="1" max="65535" value="443" required></label></p>
+    <output></output>
+    <button class="button discover" type="button">Discover method</button>
+    <button class="button" type="submit" disabled>Create Site profile</button>
+    <button class="button close" type="button">Close</button>
+  </form>
+</dialog>
+<dialog id="authentication-browser">
+  <h2></h2><output></output>
+  <p>Sign in only after checking the address bar. This isolated browser runs on the Atlas server.</p>
+  <button class="button fullscreen">Fullscreen</button>
+  <button class="button cancel">Cancel authentication</button>
+  <div class="viewport" data-viewport="remote"></div>
+</dialog>
+</body>
 </html>

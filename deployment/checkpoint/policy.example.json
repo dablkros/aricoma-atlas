@@ -1,0 +1,11 @@
+{
+  "enabled": false,
+  "profiles": {
+    "example": {
+      "approved": false, "admin": "developer", "tenant": 1,
+      "gateway": "vpn.example.org", "port": 443, "login": "vpn_example",
+      "hosts": {"id.example.org": "192.0.2.2"},
+      "targets": ["192.0.2.3"]
+    }
+  }
+}

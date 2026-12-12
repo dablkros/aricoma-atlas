@@ -1,4 +1,7 @@
 ARG PYTHON_BASE_IMAGE=docker.io/library/python:3.13.16-slim-bookworm
+FROM ${PYTHON_BASE_IMAGE} AS novnc
+ADD --checksum=sha256:5066103959ef4e9b10f37e5a148627360dd8414e4cf8a7db92bdbd022e728aaa https://codeload.github.com/novnc/noVNC/tar.gz/refs/tags/v1.6.0 /tmp/novnc.tar.gz
+RUN mkdir /novnc && tar xzf /tmp/novnc.tar.gz --strip-components=1 -C /novnc noVNC-1.6.0/core noVNC-1.6.0/vendor noVNC-1.6.0/LICENSE.txt
 FROM ${PYTHON_BASE_IMAGE}
 
 ARG ATLAS_VERSION=development
@@ -31,6 +34,7 @@ RUN for attempt in 1 2 3; do \
         sleep "$((attempt * 10))"; \
     done
 COPY --chown=atlas:atlas atlas /app/atlas
+COPY --from=novnc /novnc /app/atlas/static/novnc
 COPY --chown=atlas:atlas scripts /app/scripts
 COPY --chown=atlas:atlas catalog /app/catalog
 COPY --chown=atlas:atlas automation /app/automation

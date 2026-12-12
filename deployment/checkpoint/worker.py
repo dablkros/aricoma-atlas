@@ -1,0 +1,136 @@
+import asyncio
+import ipaddress
+import json
+from pathlib import Path
+import re
+import subprocess
+import time
+
+from checkpoint import Profile, challenge, discover, process, hostname
+
+root = Path("/lease")
+
+
+def ip(*args):
+    return subprocess.check_output(["ip", *args], timeout=3, text=True)
+
+
+def ready(targets):
+    links = json.loads(ip("-j", "-d", "addr", "show", "dev", "snx-xfrm"))
+    link = links[0]
+    info = link["linkinfo"]
+    if info["info_kind"] != "xfrm" or not any(a["family"] == "inet" and a["scope"] == "global"
+                                               for a in link["addr_info"]):
+        return False
+    ident = int(str(info["info_data"]["if_id"]), 0)
+    # Never request key material or send diagnostics to stdout.
+    states = ip("xfrm", "state", "list", "nokeys")
+    policies = ip("xfrm", "policy", "list")
+    marker = rf"\bif_id (?:{ident}|{hex(ident)})\b"
+    pairs = set()
+    for block in re.split(r"(?m)^src ", states):
+        match = re.match(r"(\S+) dst (\S+)", block)
+        if match and "proto esp" in block and re.search(marker, block):
+            pairs.add(match.groups())
+    directions = set()
+    for block in re.split(r"(?m)^src ", policies):
+        match = re.search(r"\bdir (in|out)\b", block)
+        if match and re.search(marker, block):
+            directions.add(match[1])
+    return (any(a != b and (b, a) in pairs for a, b in pairs)
+            and directions == {"in", "out"}
+            and all(json.loads(ip("-j", "route", "get", t))[0]["dev"] == "snx-xfrm"
+                    for t in targets))
+
+
+def protect(config, targets):
+    lines = ["table inet atlas {", "chain input { type filter hook input priority 0; policy drop; iifname lo accept; ct state established,related accept; udp sport { 500, 4500 } accept; ip protocol esp accept; }", "chain forward { type filter hook forward priority 0; policy drop; }",
+             "chain output { type filter hook output priority -150; policy drop;",
+             "meta skuid 0 accept", "oifname lo ip daddr 127.0.0.1 tcp dport 7779 meta skuid 12001 accept",
+             "oifname lo ip saddr 127.0.0.1 tcp sport 5900 meta skuid 12001 accept",
+             "oifname lo ip daddr 127.0.0.1 tcp dport 5900 meta skuid 12001 accept"]
+    for host, address in config["hosts"].items():
+        hostname(host)
+        addr = ipaddress.IPv4Address(address)
+        if not addr.is_global or addr.is_multicast:
+            raise ValueError()
+        lines.append(f'meta skuid 12001 oifname "eth0" ip daddr {addr} tcp dport 443 accept')
+    for addr in targets:
+        lines.append(f'meta skuid 12002 oifname "snx-xfrm" ip daddr {addr} tcp dport 22 accept')
+    subprocess.run(["nft", "-f", "-"], input="\n".join(lines + ["}", "}",""]),
+                   check=True, text=True, timeout=4)
+
+
+async def run():
+    config = json.loads((root / "policy").read_text())
+    profile = Profile(config["gateway"], tuple(config["hosts"]), config.get("port", 443))
+    targets = [str(ipaddress.IPv4Address(t)) for t in config["targets"]]
+    if json.loads(Path("/etc/atlas/snx-linux.json").read_text()) != {"os_name": "Linux"}:
+        raise ValueError()
+    Path("/run/snx").mkdir()
+    protect(config, targets)
+    methods = await discover(profile)
+    if config["login"] not in methods:
+        raise ValueError()
+    (root / "filtered").touch()
+    if config["discovery"]:
+        return
+    async with asyncio.timeout(35):
+        while not (root / "browser/ready").exists():
+            await asyncio.sleep(.2)
+    async with process(profile.command(config["login"]) + ["--no-dns=true"]) as child:
+        async with asyncio.timeout(25):
+            url = await challenge(child, profile)
+        async with asyncio.timeout(3):
+            while not any(row.split()[1] == "0100007F:1E63" and row.split()[3] == "0A"
+                          for row in Path("/proc/net/tcp").read_text().splitlines()[1:]):
+                await asyncio.sleep(.05)
+        (root / "deadline").write_text(str(int(time.time()) + 119))
+        _, writer = await asyncio.open_unix_connection(str(root / "browser/start"))
+        writer.write(json.dumps([config["hosts"], url]).encode())
+        await writer.drain()
+        writer.close()
+        del url
+        async with asyncio.timeout(120):
+            while child.returncode is None:
+                if (root / "browser/crash").exists():
+                    raise ValueError()
+                if Path("/sys/class/net/snx-xfrm").exists():
+                    break
+                await asyncio.sleep(.2)
+        if child.returncode is not None:
+            raise ValueError()
+        (root / "authenticated").touch()
+        async with asyncio.timeout(20):
+            while child.returncode is None:
+                try:
+                    if ready(targets):
+                        break
+                except (subprocess.SubprocessError, KeyError, IndexError):
+                    pass
+                await asyncio.sleep(.4)
+            if child.returncode is not None:
+                raise ValueError()
+            _, probe = await asyncio.open_connection(targets[0], 22)
+            probe.close()
+        (root / "validated").touch()
+        while child.returncode is None and ready(targets):
+            await asyncio.sleep(1)
+        raise ValueError()
+
+
+async def main():
+    task = asyncio.create_task(run())
+    try:
+        while not task.done() and not (root / "stop").exists():
+            await asyncio.sleep(.2)
+        task.cancel()
+        await task
+    except Exception:
+        (root / "failed").touch()
+    finally:
+        (root / "done").touch()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
