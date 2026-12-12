@@ -7,7 +7,7 @@
     <title>Aricoma Atlas — Operations</title>
     <link rel="stylesheet" href="/static/styles.css?v=20261212-1">
     <script src="/static/auth-browser.js?v=20261212-3" defer></script>
-    <script src="/static/app.js?v=20261212-4" defer></script>
+    <script src="/static/app.js?v=20261212-5" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
@@ -368,6 +368,11 @@
               <div id="vpn-import-port-group" class="field-group" hidden>
                 <label for="vpn-import-port">Port</label>
                 <input id="vpn-import-port" type="number" min="1" max="65535" value="443" required>
+              </div>
+              <div id="vpn-import-ipv4-group" class="field-group vpn-import-full" hidden>
+                <label for="vpn-import-ipv4">Gateway IPv4 override <span class="vpn-optional">optional</span></label>
+                <input id="vpn-import-ipv4" placeholder="Automatic DNS" maxlength="15" autocomplete="off" spellcheck="false" aria-describedby="vpn-import-ipv4-help">
+                <small id="vpn-import-ipv4-help">Leave blank for DNS or enter the approved public IPv4 for this profile. TLS still uses the gateway name.</small>
               </div>
               <div id="vpn-import-export-password-group" class="field-group" hidden><label for="vpn-import-export-password">Export password <span class="vpn-optional">if required</span></label><input id="vpn-import-export-password" type="password" autocomplete="new-password" aria-describedby="vpn-export-help"><small id="vpn-export-help">Password used when the FortiClient profile was exported (EncX).</small></div>
               <div id="vpn-import-fct-group" class="field-group" hidden><label for="vpn-import-fct-file">FortiClient metadata (FCT) <span class="vpn-optional">optional compatibility input</span></label><input id="vpn-import-fct-file" type="file"><small>Leave empty unless this FortiGate profile requires an approved FCT payload. Atlas never generates one and stores supplied data only in OpenBao.</small></div>

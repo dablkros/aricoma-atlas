@@ -44,6 +44,13 @@ class BrowserTests(unittest.TestCase):
         self.client.cookies.set("atlas_csrf", "csrf")
         headers = {"Origin": self.origin, "X-CSRF-Token": "csrf"}
         path = "/prophylaxis/runs/checkpoint/discover?profile=test&gateway=vpn.example.org&tenant=1"
+        with patch.object(auth, "socket") as sockets:
+            self.assertEqual(self.client.post(path + "&gateway_ipv4=127.0.0.1", headers=headers).status_code, 422)
+            sockets.socket.assert_not_called()
+            control = sockets.socket.return_value.__enter__.return_value
+            control.makefile.return_value.readline.return_value = b'{"methods":["vpn_demo"]}'
+            self.assertEqual(self.client.post(path + "&gateway_ipv4=8.8.8.8", headers=headers).status_code, 200)
+            self.assertEqual(json.loads(control.sendall.call_args.args[0])["gateway_ipv4"], "8.8.8.8")
         for payload, code in [
             ({"methods": []}, "no_saml"),
             ({"error": "dns_failed"}, "dns_failed"),

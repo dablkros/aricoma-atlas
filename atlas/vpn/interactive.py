@@ -20,7 +20,7 @@ from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from atlas.api.errors import AtlasError
 from atlas.api.operator_auth import SESSION_COOKIE, authenticated_principal
-from atlas.vpn.models import VPNConnectivityTestResult, VPNMFATestState
+from atlas.vpn.models import VPNConnectivityTestResult, VPNMFATestState, public_gateway_ipv4
 from atlas.vpn.worker_client import InteractiveTestTarget
 from atlas.vpn.prophylaxis_client import VPNAnsibleBackend, VPNProphylaxisError
 
@@ -418,7 +418,7 @@ async def view(ws: WebSocket, run: str):
 
 
 DISCOVERY_ERRORS = {
-    "dns_failed": "The Atlas host could not resolve the gateway IPv4 address. Check the VPN FQDN and DNS.",
+    "dns_failed": "The Atlas host could not resolve the gateway IPv4 address. Check the FQDN and DNS or enter the approved gateway IPv4 address.",
     "gateway_denied": "The gateway must resolve only to public unicast IPv4 addresses.",
     "image_missing": "The Check Point worker image is missing. Run atlasctl deploy.",
     "launch_failed": "Docker could not start the Check Point worker. Check the Runtime Manager journal.",
@@ -442,7 +442,8 @@ def discovery_failure(code):
 
 
 @router.post("/checkpoint/discover")
-def approved_method(request: Request, profile: str, tenant: int, gateway: str, port: int = 443):
+def approved_method(request: Request, profile: str, tenant: int, gateway: str, port: int = 443,
+                    gateway_ipv4: str | None = None):
     """Discover SAML methods before the customer profile is saved."""
     user = identity(request)
     origin = os.environ.get("ATLAS_CHECKPOINT_ORIGIN")
@@ -453,12 +454,17 @@ def approved_method(request: Request, profile: str, tenant: int, gateway: str, p
         request.app.state.dependencies.vpn._tenant(tenant)
     except VPNRegistryError as exc:
         raise AtlasError(exc.status_code, exc.code, "Customer validation failed") from None
+    frame = dict(profile=profile, tenant=tenant, gateway=gateway, admin=user[0], port=port, discover=True)
+    if gateway_ipv4 is not None:
+        try:
+            frame["gateway_ipv4"] = public_gateway_ipv4(gateway_ipv4)
+        except ValueError:
+            raise AtlasError(422, "invalid_gateway_ipv4", "Enter a public unicast IPv4 address.") from None
     try:
         with socket.socket(socket.AF_UNIX) as control:
             control.settimeout(45)
             control.connect(str(ROOT / "control"))
-            control.sendall((json.dumps(dict(profile=profile, tenant=tenant, gateway=gateway,
-                admin=user[0], port=port, discover=True)) + "\n").encode())
+            control.sendall((json.dumps(frame) + "\n").encode())
             result = json.loads(control.makefile("rb").readline(16384))
     except TimeoutError:
         discovery_failure("runtime_timeout")

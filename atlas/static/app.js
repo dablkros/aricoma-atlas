@@ -3134,6 +3134,8 @@ const vpnImport = {
   format: document.querySelector('#vpn-import-format'),
   fileGroup: document.querySelector('#vpn-import-file-group'),
   profileGroup: document.querySelector('#vpn-import-profile-group'),
+  ipv4Group: document.querySelector('#vpn-import-ipv4-group'),
+  ipv4: document.querySelector('#vpn-import-ipv4'),
   gatewayGroup: document.querySelector('#vpn-import-gateway-group'),
   portGroup: document.querySelector('#vpn-import-port-group'),
   gateway: document.querySelector('#vpn-import-gateway'),
@@ -3245,6 +3247,11 @@ function validateVPNImport(discovery = false) {
     if (host.length > 253 || !/^[a-z]{2,63}$/.test(host.split('.').pop()) || !host.includes('.') ||
         !host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
       return vpnImportFieldError(vpnImport.gateway, 'Enter a gateway DNS name without a protocol, port or path.');
+    if (payload.checkpoint_gateway_ipv4) {
+      const parts = payload.checkpoint_gateway_ipv4.split('.');
+      if (parts.length !== 4 || parts.some(part => !/^(0|[1-9]\d{0,2})$/.test(part) || Number(part) > 255))
+        return vpnImportFieldError(vpnImport.ipv4, 'Enter a public IPv4 address or leave blank for DNS.');
+    }
     if (!Number.isInteger(payload.gateway_port) || payload.gateway_port < 1 || payload.gateway_port > 65535)
       return vpnImportFieldError(vpnImport.port, 'Enter a port between 1 and 65535.');
     if (payload.checkpoint_auth_hosts.length > 64 || payload.checkpoint_auth_hosts.some(domain =>
@@ -3320,6 +3327,7 @@ async function discoverCheckpointMethods() {
   const params = new URLSearchParams({
     profile: body.connection_id, tenant: body.tenant_id, gateway: body.gateway_host, port: body.gateway_port,
   });
+  if (body.checkpoint_gateway_ipv4) params.set('gateway_ipv4', body.checkpoint_gateway_ipv4);
   const revision = vpnImport.revision;
   setVPNImportBusy('Discovering authentication methods', 'Checking the approved Check Point gateway.');
   try {
@@ -3385,6 +3393,7 @@ function vpnImportPayload() {
   if (isCheckpointImport()) {
     // Persist the selected method and domain policy with the customer profile.
     return {
+      checkpoint_gateway_ipv4: vpnImport.ipv4.value.trim() || null,
       checkpoint_login: vpnImport.method.value || null,
       checkpoint_auth_hosts: [...new Set([...(vpnImport.provider.value === 'entra' ? ['login.microsoftonline.com', 'aadcdn.msauth.net', 'aadcdn.msftauth.net'] : []), ...vpnImport.authHosts.value.toLowerCase().split(/[\s,]+/).filter(Boolean)])],
       ...connection, driver: 'checkpoint-snx', vendor: 'checkpoint', protocol: 'ipsec',
@@ -3456,7 +3465,9 @@ async function planVPNImport() {
     vpnImport.review.textContent = [
       body.name + ' (' + body.connection_id + ')', 'Check Point IPsec',
       vpnImport.tenant.selectedOptions[0].label, vpnImport.vrf.selectedOptions[0].label,
-      body.gateway_host + ':' + body.gateway_port, (vpnImport.provider.value === 'entra' ? 'Entra ID' : 'Custom SAML') + ' · ' + body.checkpoint_login,
+      body.gateway_host + ':' + body.gateway_port,
+      body.checkpoint_gateway_ipv4 ? 'Manual IPv4 ' + body.checkpoint_gateway_ipv4 : 'Automatic DNS',
+      (vpnImport.provider.value === 'entra' ? 'Entra ID' : 'Custom SAML') + ' · ' + body.checkpoint_login,
       'Allowed domains · ' + [...new Set([body.gateway_host, ...body.checkpoint_auth_hosts])].join(', '),
     ].join(' · ');
     vpnImport.review.hidden = false;
@@ -3577,13 +3588,13 @@ async function vpnImportFormatChanged() {
   vpnImport.exportPasswordGroup.hidden = vpnImport.fctGroup.hidden = !fortinet;
   vpnImport.login.hidden = vpnImport.replaceRow.hidden = checkpoint;
   vpnImport.fileGroup.hidden = vpnImport.profileGroup.hidden = checkpoint;
-  vpnImport.gatewayGroup.hidden = vpnImport.portGroup.hidden = vpnImport.saml.hidden = !checkpoint;
+  vpnImport.gatewayGroup.hidden = vpnImport.ipv4Group.hidden = vpnImport.portGroup.hidden = vpnImport.saml.hidden = !checkpoint;
   vpnImport.advanced.open = checkpoint;
   vpnImport.detailsHint.textContent = checkpoint ? 'saved with this customer profile' : 'generated from the profile';
   vpnImport.nameLabel.textContent = checkpoint ? 'VPN profile name' : 'Connection name';
   vpnImport.profile.replaceChildren(new Option('Choose a file first', ''));
   vpnImport.data = vpnImport.fctData = null;
-  for (const field of [vpnImport.id, vpnImport.name, vpnImport.gateway, vpnImport.file,
+  for (const field of [vpnImport.id, vpnImport.name, vpnImport.gateway, vpnImport.ipv4, vpnImport.file,
       vpnImport.username, vpnImport.password, vpnImport.exportPassword, vpnImport.fctFile]) {
     field.value = '';
     field.removeAttribute('aria-invalid');
@@ -3628,7 +3639,7 @@ vpnImport.profile.addEventListener('change', suggestVPNConnectionDetails);
 for (const field of [vpnImport.profile, vpnImport.exportPassword, vpnImport.tenant, vpnImport.vrf,
                      vpnImport.id, vpnImport.name, vpnImport.username, vpnImport.password,
                      vpnImport.mfa, vpnImport.replace, vpnImport.fctFile, vpnImport.gateway,
-                     vpnImport.port, vpnImport.method]) {
+                     vpnImport.ipv4, vpnImport.port, vpnImport.method]) {
   const changed = () => {
     field.removeAttribute('aria-invalid');
     vpnImport.lastSaved = null;

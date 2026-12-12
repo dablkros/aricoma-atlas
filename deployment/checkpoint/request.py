@@ -23,11 +23,12 @@ class Request:
     targets: tuple[str, ...]
     testing: bool
     job: str
+    gateway_ipv4: str | None = None
 
     @classmethod
     def parse(cls, raw):
         required = {'profile', 'tenant', 'admin', 'gateway', 'port'}
-        if not isinstance(raw, dict) or not required <= raw.keys() or raw.keys() - required - {'discover', 'targets', 'test_target', 'job'}:
+        if not isinstance(raw, dict) or not required <= raw.keys() or raw.keys() - required - {'discover', 'targets', 'test_target', 'job', 'gateway_ipv4'}:
             raise ValueError('invalid_request_fields')
         if not isinstance(raw['profile'], str) or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', raw['profile']) or len(raw['profile']) > 100:
             raise ValueError('invalid_profile')
@@ -40,6 +41,8 @@ class Request:
         discovery = raw.get('discover', False)
         if type(discovery) is not bool:
             raise ValueError('invalid_operation')
+        if 'gateway_ipv4' in raw and (not discovery or not isinstance(raw['gateway_ipv4'], str)):
+            raise ValueError('invalid_gateway_override')
         testing = 'test_target' in raw
         if sum((discovery, testing, 'targets' in raw)) != 1:
             raise ValueError('ambiguous_operation')
@@ -60,4 +63,4 @@ class Request:
         if not isinstance(job, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}', job):
             raise ValueError('invalid_job')
         return cls(raw['profile'], raw['tenant'], raw['admin'], host(raw['gateway']),
-                   raw['port'], discovery, tuple(normalized), testing, job)
+                   raw['port'], discovery, tuple(normalized), testing, job, raw.get('gateway_ipv4'))

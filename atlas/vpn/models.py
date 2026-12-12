@@ -1,7 +1,7 @@
 """Validated, secret-free VPN connection contracts."""
 
 from datetime import datetime
-from ipaddress import ip_address, ip_network
+from ipaddress import IPv4Address, ip_address, ip_network
 import re
 from typing import Literal
 from uuid import UUID
@@ -62,6 +62,13 @@ def _prefixes(values: list[str]) -> list[str]:
     return normalized
 
 
+def public_gateway_ipv4(value: str) -> str:
+    address = IPv4Address(value)
+    if not address.is_global or address.is_multicast:
+        raise ValueError("A public unicast gateway IPv4 address is required")
+    return str(address)
+
+
 class VPNConnectionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -75,6 +82,7 @@ class VPNConnectionCreate(BaseModel):
     vendor: VPNVendor
     protocol: VPNProtocol
     driver: VPNDriver
+    checkpoint_gateway_ipv4: str | None = None
     checkpoint_login: str | None = Field(default=None, pattern=r"^vpn_[a-zA-Z0-9_-]{1,120}$")
     checkpoint_auth_hosts: list[str] = Field(default_factory=list, max_length=64)
     gateway_host: str = Field(min_length=1, max_length=253)
@@ -97,6 +105,10 @@ class VPNConnectionCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_secret_reference(self):
+        if self.checkpoint_gateway_ipv4 is not None:
+            if self.driver != "checkpoint-snx" or self.auth_method != "interactive_saml":
+                raise ValueError("Gateway IPv4 override requires Check Point SAML")
+            public_gateway_ipv4(self.checkpoint_gateway_ipv4)
         if self.protocol == "ipsec" or self.auth_method == "interactive_saml":
             if (self.vendor, self.driver, self.protocol, self.auth_method) != (
                 "checkpoint", "checkpoint-snx", "ipsec", "interactive_saml"
@@ -118,6 +130,7 @@ class VPNConnectionCreate(BaseModel):
 class VPNConnectionPatch(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
+    checkpoint_gateway_ipv4: str | None = None
     checkpoint_login: str | None = Field(default=None, pattern=r"^vpn_[a-zA-Z0-9_-]{1,120}$")
     checkpoint_auth_hosts: list[str] | None = Field(default=None, max_length=64)
     name: str | None = Field(default=None, min_length=1, max_length=200)

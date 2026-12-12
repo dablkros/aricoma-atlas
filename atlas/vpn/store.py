@@ -24,7 +24,7 @@ class VPNConnectionConflict(VPNStoreError):
 
 
 class SQLiteVPNConnectionStore:
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
@@ -116,6 +116,10 @@ class SQLiteVPNConnectionStore:
             connection.execute("ALTER TABLE vpn_connections ADD COLUMN checkpoint_auth_hosts TEXT NOT NULL DEFAULT '[]'")
             connection.execute("INSERT INTO vpn_registry_migrations (version, applied_at) VALUES (?, ?)",
                                (2, datetime.now(timezone.utc).isoformat()))
+        if 3 not in versions:
+            connection.execute("ALTER TABLE vpn_connections ADD COLUMN checkpoint_gateway_ipv4 TEXT")
+            connection.execute("INSERT INTO vpn_registry_migrations (version, applied_at) VALUES (?, ?)",
+                               (3, datetime.now(timezone.utc).isoformat()))
         connection.commit()
 
     @staticmethod
@@ -123,6 +127,7 @@ class SQLiteVPNConnectionStore:
         try:
             prefixes = json.loads(row["allowed_prefixes_json"])
             return VPNConnectionRecord(
+                checkpoint_gateway_ipv4=row["checkpoint_gateway_ipv4"],
                 checkpoint_login=row["checkpoint_login"],
                 checkpoint_auth_hosts=json.loads(row["checkpoint_auth_hosts"]),
                 id=row["id"],
@@ -172,8 +177,10 @@ class SQLiteVPNConnectionStore:
                     ),
                 )
                 database.execute(
-                    "UPDATE vpn_connections SET checkpoint_login = ?, checkpoint_auth_hosts = ? WHERE connection_id = ?",
-                    (fields["checkpoint_login"], json.dumps(fields["checkpoint_auth_hosts"]), fields["connection_id"]),
+                    "UPDATE vpn_connections SET checkpoint_login = ?, checkpoint_auth_hosts = ?, "
+                    "checkpoint_gateway_ipv4 = ? WHERE connection_id = ?",
+                    (fields["checkpoint_login"], json.dumps(fields["checkpoint_auth_hosts"]),
+                     fields["checkpoint_gateway_ipv4"], fields["connection_id"]),
                 )
                 row = database.execute(
                     "SELECT * FROM vpn_connections WHERE id = ?", (identifier,)
@@ -266,8 +273,10 @@ class SQLiteVPNConnectionStore:
                 if cursor.rowcount != 1:
                     raise VPNConnectionNotFound()
                 database.execute(
-                    "UPDATE vpn_connections SET checkpoint_login = ?, checkpoint_auth_hosts = ? WHERE connection_id = ?",
-                    (fields["checkpoint_login"], json.dumps(fields["checkpoint_auth_hosts"]), fields["connection_id"]),
+                    "UPDATE vpn_connections SET checkpoint_login = ?, checkpoint_auth_hosts = ?, "
+                    "checkpoint_gateway_ipv4 = ? WHERE connection_id = ?",
+                    (fields["checkpoint_login"], json.dumps(fields["checkpoint_auth_hosts"]),
+                     fields["checkpoint_gateway_ipv4"], fields["connection_id"]),
                 )
                 row = database.execute(
                     "SELECT * FROM vpn_connections WHERE connection_id = ?",

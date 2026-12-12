@@ -150,6 +150,11 @@ vm.runInContext(app.slice(start, end), context);
   assert.equal(select('port').attributes['aria-invalid'], 'true');
   assert.equal(calls.length, startDiscovery);
   select('port').value = '443';
+  select('ipv4').value = '256.0.1.1';
+  await select('discover').emit('click');
+  assert.equal(select('ipv4').attributes['aria-invalid'], 'true');
+  assert.equal(calls.length, startDiscovery);
+  select('ipv4').value = '';
   method = 'fail';
   await select('discover').emit('click');
   assert.match(select('message').textContent, /DNS failed.*sample-id/);
@@ -161,7 +166,8 @@ vm.runInContext(app.slice(start, end), context);
   const review = async () => {
     await select('discover').emit('click');
     assert.equal(calls.at(-1).options.method, 'POST');
-    assert.equal(calls.at(-1).url, '/api/prophylaxis/runs/checkpoint/discover?profile=example-vpn&tenant=1&gateway=vpn.example.org&port=443');
+    assert.equal(calls.at(-1).url, '/api/prophylaxis/runs/checkpoint/discover?profile=example-vpn&tenant=1&gateway=vpn.example.org&port=443' +
+      (select('ipv4').value ? '&gateway_ipv4=8.8.8.8' : ''));
     assert.equal(select('method').options[2].value, method);
     assert.equal(select('plan').disabled, true);
     select('method').value = method;
@@ -172,12 +178,15 @@ vm.runInContext(app.slice(start, end), context);
     assert.equal(select('apply').disabled, false);
   };
   await review();
-  for (const id of ['gateway','port','tenant','vrf','id']) {
+  assert.match(select('review').textContent, /Automatic DNS/);
+  select('ipv4').value = '8.8.8.8';
+  for (const id of ['ipv4','gateway','port','tenant','vrf','id']) {
     await select(id).emit('input');
     assert.equal(select('apply').disabled, true, id);
     assert.equal(select('method').value, '', id);
     await review();
   }
+  assert.match(select('review').textContent, /Manual IPv4 8.8.8.8/);
   select('auth-hosts').value = '*.example.org';
   await select('auth-hosts').emit('input');
   assert.equal(select('apply').disabled, true);
@@ -194,7 +203,7 @@ vm.runInContext(app.slice(start, end), context);
     allowed_prefixes:[], driver:'checkpoint-snx', vendor:'checkpoint', protocol:'ipsec',
     gateway_host:'vpn.example.org', gateway_port:443, auth_method:'interactive_saml',
     administrative_status:'enabled', secret_ref:'vpn/connections/example-vpn',
-    checkpoint_login:'vpn_example', checkpoint_auth_hosts:['login.microsoftonline.com','aadcdn.msauth.net','aadcdn.msftauth.net','login.example.org'],
+    checkpoint_gateway_ipv4:'8.8.8.8', checkpoint_login:'vpn_example', checkpoint_auth_hosts:['login.microsoftonline.com','aadcdn.msauth.net','aadcdn.msftauth.net','login.example.org'],
   });
   assert.equal(calls.slice(startDiscovery).some(({url}) => url.includes('/forticlient/')), false);
   await select('assign').emit('click');

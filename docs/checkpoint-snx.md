@@ -72,6 +72,18 @@ The manager logs fixed failure codes or exception types. Keep raw engine output
 and authentication URLs out of support reports. A running socket only confirms
 that systemd accepts requests. Each individual session can still fail.
 
+## Gateway without an IPv4 DNS record
+
+Keep the approved gateway FQDN and port in the import form. Leave **Gateway IPv4
+override** blank for automatic DNS, or enter the approved public unicast IPv4
+and repeat discovery. Confirm the address in the review before saving.
+The registry migration to version 3 leaves existing profiles on automatic DNS.
+The override stays with the profile through site assignment, tests and collection.
+Only the job containers use the mapping. TLS keeps the original hostname and
+other authentication domains still require working DNS. A manual address stays
+fixed until updated. Set `checkpoint_gateway_ipv4` to `null` via the connection
+PATCH endpoint to restore DNS.
+
 ## Host API and ownership
 
 The Runtime Manager retains the existing lease protocol over

@@ -157,6 +157,9 @@ class VPNRegistryService:
             if key not in {"id", "created_at", "updated_at"}
         }
         merged.update(changes.model_dump(exclude_unset=True, mode="json"))
+        if (merged["gateway_host"] != current["gateway_host"]
+                and "checkpoint_gateway_ipv4" not in changes.model_fields_set):
+            merged["checkpoint_gateway_ipv4"] = None
         try:
             validated = VPNConnectionCreate.model_validate(merged)
         except ValidationError as exc:

@@ -9,17 +9,27 @@ import sqlite3
 REGISTRY = Path('/opt/aricoma-atlas/.runtime/vpn/connections.sqlite3')
 
 
+def public_ipv4(value):
+    address = ipaddress.IPv4Address(value)
+    if not address.is_global or address.is_multicast:
+        raise ValueError('gateway_or_auth_destination_not_public')
+    return str(address)
+
+
 def addresses(host):
     resolved = {item[4][0] for item in socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)}
-    if not resolved or any(not ipaddress.IPv4Address(ip).is_global or ipaddress.IPv4Address(ip).is_multicast for ip in resolved):
-        raise ValueError('gateway_or_auth_destination_not_public')
-    return sorted(resolved)[0]
+    return min(public_ipv4(ip) for ip in resolved)
+
+
+def gateway_address(name, override):
+    return addresses(name) if override is None else public_ipv4(override)
 
 
 def load_profile(request):
     if request.discover:
         return {'gateway': request.gateway, 'port': request.port, 'hosts': {},
-                'gateway_address': addresses(request.gateway), 'targets': [], 'discovery': True}
+                'gateway_address': gateway_address(request.gateway, request.gateway_ipv4),
+                'targets': [], 'discovery': True}
     with closing(sqlite3.connect(f'file:{REGISTRY}?mode=ro', uri=True)) as db:
         db.row_factory = sqlite3.Row
         row = db.execute('SELECT * FROM vpn_connections WHERE connection_id = ?', (request.profile,)).fetchone()
@@ -37,7 +47,11 @@ def load_profile(request):
     domains = json.loads(row['checkpoint_auth_hosts'])
     if not isinstance(domains, list) or len(domains) > 64:
         raise ValueError('invalid_auth_domains')
-    hosts = {host(domain): addresses(host(domain)) for domain in {request.gateway, *domains}}
+    hosts = {request.gateway: gateway_address(request.gateway, row['checkpoint_gateway_ipv4'])}
+    for domain in domains:
+        name = host(domain)
+        if name not in hosts:
+            hosts[name] = addresses(name)
     prefixes = [ipaddress.ip_network(value) for value in json.loads(row['allowed_prefixes_json'])]
     if prefixes and any(not any(ipaddress.ip_address(target) in prefix for prefix in prefixes) for target in request.targets):
         raise ValueError('target_outside_profile')
