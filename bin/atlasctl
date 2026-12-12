@@ -26,7 +26,7 @@ Usage:
   sudo atlasctl admin bootstrap|show-password
   sudo atlasctl components show
   sudo atlasctl components add oxidized|zabbix
-  sudo atlasctl deploy [deploy_atlas.py options]
+  sudo atlasctl deploy [--enable-lab-ui] [deploy_atlas.py options]
   sudo atlasctl status
   sudo atlasctl openbao [reconcile-runtime]
   sudo atlasctl oxidized reconcile

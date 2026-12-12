@@ -26,7 +26,7 @@ The driver uses existing SQLite columns and the reserved checkpoint-snx identifi
 ### Prerequisites
 
 * Install the reviewed revision at /opt/aricoma-atlas using the existing release process. The branch is not published by these changes. Require systemd, rootful Docker with BuildKit, iproute2, nftables, unshare, XFRM_USER, XFRM_INTERFACE and ESP support. Verify free UID/GID 12001 and 12002. Run the broker root-owned and never grant the operator a Docker socket. Docker administration is equivalent to host administration for this threat model.
-* Review deployment/checkpoint/nginx.conf.example with the site's TLS administrator. README.md documents that the existing container proxy does not route Atlas Operations UI. This example is for host nginx reaching loopback, not a container's own localhost. Supply a dedicated approved address, certificate/key and management allowlist. Do not publish backend 8081, VNC 5900 or callback 7779. Ensure WebSocket compression/logging and traffic recording are disabled at any intermediaries.
+* Use the [shared HTTPS ingress](site-configuration.md#enable-https-on-an-existing-lab-vm). Check DNS, CA trust and the management allowlist before login. The dedicated Atlas virtual host forwards WebSocket upgrades only for the authentication viewer. Keep backend 8081, VNC 5900 and callback 7779 private. Disable recording at intermediaries. The standalone host nginx example is only for sites without the integrated Atlas virtual host.
 * Root owns /etc/atlas/checkpoint.json (0600). Copy the **example only for first install**. Replace all examples. hosts maps exact approved HTTPS authentication and asset FQDNs to current public IPv4 addresses. Documentation addresses fail validation intentionally. No wildcard, DNS override on the VM or general browser DNS. Revalidate CDN IPs and identity provider redirects before each rollout. Browser policy limits URLs and nftables limits IPs, not TLS SNI. Shared CDN addresses, browser internal pages, downloads, keyboard shortcuts, clipboard, sandbox enforcement and tenant boundaries require negative testing. Reject deployment on any escape. Never disable Chromium sandboxing. If the Docker seccomp/AppArmor policy prevents Chromium user namespaces, stop for a reviewed platform policy.
 * Require approved Linux metadata, TRAC identifiers, unofficial client, remote entry of credentials, host access controls, no swap or encrypted swap, disabled core dumps and no recording. Verify deployment/backend.yaml SSH host verification configuration. The existing beta defaults do not enforce SSH host keys. The dynamic collector does not yet provision a customer known_hosts file. Do not use real device credentials until host trust has been reviewed.
 * Pinning: both 6.7.2 tarballs and the [noVNC 1.6.0 source](https://github.com/novnc/noVNC/tree/v1.6.0) were hash-checked. noVNC is served locally, preserve LICENSE.txt and vendor notices, provide corresponding covered source under MPL 2.0. websockets 15.0.1. Debian packages (Chromium, Xvfb, x11vnc, socat, nftables, iproute2) use live Bookworm repositories. Lock a tested security snapshot and retain package licenses and source before distribution. Neither architecture was built here. Verify package availability, image architecture, actual help check, Chromium sandbox and kernel preflight on each.
@@ -48,10 +48,9 @@ sudo atlasctl deploy
 sudo atlasctl vpn checkpoint-status
 curl -fsS http://127.0.0.1:8081/api/health
 curl -fsS http://127.0.0.1:8081/api/ready
-sudo nginx -t && sudo systemctl reload nginx
 ```
 
-Set checkpoint-origin to the exact HTTPS Origin without a trailing slash. Install the reviewed host nginx server block first. Set enabled and the profile's approved flag only for an authorized lab. The install helper builds fixed role images and checks kernel support in a throwaway namespace. It does not configure nginx. On update, drain jobs, stop socket, deploy the reviewed backend, rerun the helper, then deploy again. Recheck backend image tag before upgrades. Existing update.sh does not automatically install the privileged helper.
+Set checkpoint-origin to the exact HTTPS Origin without a trailing slash. Use the Atlas URL printed by deploy, including the port when it differs from 443. The backend checks that this value matches the configured UI. Set enabled and the profile's approved flag only for an authorized lab. The install helper builds fixed role images and checks kernel support in a throwaway namespace. It does not configure nginx. On update, drain jobs, stop socket, deploy the reviewed backend, rerun the helper, then deploy again. Recheck backend image tag before upgrades. Existing update.sh does not automatically install the privileged helper.
 
 ### Test VPN before running collection
 
@@ -89,4 +88,4 @@ sudo atlasctl deploy
 sudo atlasctl vpn checkpoint-status
 ```
 
-Remove the dedicated nginx server block if no longer needed, validate nginx and reload. Keep policy backups restricted. Verify baseline routes and existing VPN operation.
+Leave shared HTTPS enabled. Remove a standalone nginx block only if it was installed separately. Keep policy backups restricted. Verify baseline routes and existing VPN operation.

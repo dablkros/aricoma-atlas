@@ -16,6 +16,8 @@ The command writes only these managed runtime targets:
 ├── proxy.yaml
 ├── tls/
 │   ├── ca.crt
+│   ├── atlas.crt            # when Atlas HTTPS is enabled
+│   ├── atlas.key
 │   ├── netbox.crt
 │   ├── netbox.key
 │   ├── oxidized.crt
@@ -116,7 +118,9 @@ default Device Role and explicit model aliases/role mappings. See
 selected in `.runtime/components.yaml`; an unselected optional service must be
 omitted. Each configured service needs a unique valid DNS hostname. In production TLS mode each service also declares
 its certificate/full-chain and private-key path. One SAN certificate may be
-referenced by all three services when it covers all names.
+shared by the services when it covers all names. For existing TLS, add an
+optional `services.atlas` entry in the site file with its own hostname,
+certificate and private key. Omitting it keeps the UI on loopback.
 
 Relative TLS paths are resolved relative to `customer-site.yaml`, not the
 current shell directory.
@@ -204,16 +208,57 @@ tls:
   validity_days: 30
 ```
 
-Atlas creates a temporary CA and one SAN certificate covering all three service
-hostnames. Validity is restricted to 1-90 days. Only the CA certificate and
+Atlas creates a temporary CA and one SAN certificate covering the selected
+services and Operations UI. The default UI name replaces the first label of
+the NetBox hostname with `atlas`. For example, `netbox.lab.example` gives
+`atlas.lab.example`. Validity is restricted to 1-90 days. Only the CA certificate and
 service certificate/key are installed; the CA private key is destroyed with
 the temporary staging directory. Consequently this mode cannot renew the same
 certificate and must not be used as a production PKI.
 
 LAB clients must explicitly trust the installed
 `/opt/aricoma-atlas/.runtime/tls/ca.crt`. The generated SAN certificate covers
-NetBox and the selected optional services. The command does not modify client
+Atlas, NetBox and the selected optional services. The command does not modify client
 trust stores and does not bypass browser certificate warnings.
+
+## Enable HTTPS on an existing LAB VM
+
+Run during a maintenance window with no active jobs. Check the management
+allowlist in the installed proxy configuration first. If the source checkout
+also has a local `.runtime/proxy.yaml`, reconcile it first. The installer
+imports that file before deployment. An outdated copy without the Atlas
+service will block subsequent imports once the UI is enabled.
+
+From the VM's Git checkout, after the change is available upstream, run
+
+```bash
+sudo ./update.sh --enable-lab-ui
+```
+
+With this release already installed, use `sudo atlasctl deploy --enable-lab-ui`.
+The flag accepts the managed Atlas Lab CA layout even after expiry. It checks
+the old signatures, saves the old `proxy.yaml` and TLS files under
+`.runtime/before-atlas-ui-*/`, then installs a fresh 90-day CA and a shared
+SAN certificate for all configured services. A failed migration validation
+restores the original files. Subsequent deploy stages are separate. If a
+later stage fails, fix that stage and rerun `sudo atlasctl deploy`. Repeating
+the flag with an existing Atlas entry does not renew or rotate certificates.
+For customer PKI, provision `services.atlas` explicitly instead.
+
+1. Map the printed Atlas hostname to the same management IP as NetBox in
+   DNS or the client hosts file. Use the printed HTTPS port.
+2. Transfer only the public CA certificate over the trusted SSH connection.
+   Compare its SHA-256 fingerprint on the VM and client before updating trust.
+   On the VM run `sudo openssl x509 -in /opt/aricoma-atlas/.runtime/tls/ca.crt -noout -fingerprint -sha256`.
+   Remove the superseded LAB CA from client trust once all clients have migrated.
+3. Check both HTTPS names without certificate exceptions. Sign in to Atlas.
+   The loopback health probe remains available. The HTTPS API requires a
+   session. [Check Point activation](checkpoint-snx.md) remains separate.
+
+The backup includes private keys. Keep it on the VM with restricted access.
+For rollback, restore its matching `proxy.yaml` and `tls/` together as the
+Atlas user, then redeploy. An expired backup requires valid replacement TLS
+before redeployment.
 
 ## Replacement and upgrade behavior
 
@@ -257,7 +302,7 @@ service identity.
 | Error | Meaning/action |
 |---|---|
 | `Site configuration version must be 1` | Start from the current `deployment/site.example.yaml`. |
-| `services must contain exactly...` | Configure all three ingress services and remove unknown service keys. |
+| `services must contain exactly...` | Include NetBox and the selected services. Only Atlas UI may be added separately. |
 | `entire address family` | Replace `/0` with explicit administrator or management CIDRs. |
 | `monitoring_egress_profile_unresolved` | Add a profile whose target CIDR contains the device management IP. |
 | `monitoring_egress_profile_ambiguous` | Remove a duplicate target CIDR from competing profiles. |

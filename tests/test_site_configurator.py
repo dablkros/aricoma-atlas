@@ -207,6 +207,79 @@ class SiteConfiguratorTests(unittest.TestCase):
             site["services"]["zabbix"]["hostname"],
         )
 
+    def _legacy_lab(self):
+        raw = self.site()
+        raw["services"] = {"netbox": raw["services"]["netbox"]}
+        raw["tls"] = {"mode": "lab_generated", "validity_days": 2}
+        site = self.module.normalize_site(raw, self.directory, ("netbox",))
+        self.assertEqual(site["services"].pop("atlas")["hostname"], "atlas.atlas.example.internal")
+        root = (self.directory / "installed").resolve()
+        self.module.install_site(site, root, pwd.getpwuid(os.getuid()).pw_name,
+                                 grp.getgrgid(os.getgid()).gr_name)
+        return root
+
+    def test_lab_migration_backs_up_once_and_connects_proxy(self):
+        from atlas import proxy
+        from scripts.lab_ui import enable_lab_ui
+
+        root = self._legacy_lab()
+        runtime = root / ".runtime"
+        tls = runtime / "tls"
+        before = (tls / "ca.crt").read_bytes()
+        backup = enable_lab_ui(root)
+        self.assertEqual((backup / "tls/ca.crt").read_bytes(), before)
+        self.assertNotIn("atlas", self.module.yaml.safe_load((backup / "proxy.yaml").read_text())["services"])
+        config = proxy.load_config(runtime / "proxy.yaml")
+        self.assertEqual(set(config["services"]), {"netbox", "atlas"})
+        self.assertEqual((tls / "netbox.crt").read_bytes(), (tls / "atlas.crt").read_bytes())
+        self.assertEqual((tls / "atlas.key").stat().st_mode & 0o777, 0o600)
+        self.assertFalse(list(runtime.rglob("ca.key")))
+        after = (tls / "ca.crt").read_bytes()
+        self.assertNotEqual(before, after)
+        self.assertIsNone(enable_lab_ui(root))
+        self.assertEqual((tls / "ca.crt").read_bytes(), after)
+        with patch.object(proxy, "ROOT", root):
+            compose = self.module.yaml.safe_load(proxy.prepare_runtime(config).read_text())
+        self.assertIn("atlas_ui", compose["services"]["proxy"]["networks"])
+        self.assertEqual(compose["networks"]["atlas_ui"]["name"], "atlas-operations-web")
+        nginx = (runtime / "proxy/nginx.conf").read_text()
+        self.assertIn("atlas-operations:8000", nginx)
+        self.assertIn("authentication/view:websocket", nginx)
+        self.assertIn("proxy_set_header Upgrade $atlas_upgrade", nginx)
+        self.assertIn("access_log off", nginx)
+
+    def test_lab_migration_restores_originals_on_validation_failure(self):
+        from scripts import lab_ui
+
+        root = self._legacy_lab()
+        runtime = root / ".runtime"
+        path = runtime / "proxy.yaml"
+        before = {p: p.read_bytes() for p in (path, *(runtime / "tls").iterdir())}
+        config = lab_ui.load_config(path)
+        with patch.object(lab_ui, "load_config", side_effect=[config, ValueError("invalid")]):
+            with self.assertRaisesRegex(ValueError, "invalid"):
+                lab_ui.enable_lab_ui(root)
+        for file, data in before.items():
+            self.assertEqual(file.read_bytes(), data)
+        self.assertNotIn("atlas", lab_ui.load_config(path)["services"])
+
+    def test_lab_migration_rejects_external_ca_and_unexpected_files(self):
+        from scripts.lab_ui import enable_lab_ui
+
+        root = self._legacy_lab()
+        tls = root / ".runtime/tls"
+        extra = tls / "other.key"
+        extra.write_text("untouched")
+        with self.assertRaisesRegex(ValueError, "layout"):
+            enable_lab_ui(root)
+        self.assertEqual(extra.read_text(), "untouched")
+        extra.unlink()
+        ca = tls / "ca.crt"
+        ca.write_bytes((tls / "netbox.crt").read_bytes())
+        with self.assertRaisesRegex(ValueError, "non-Atlas"):
+            enable_lab_ui(root)
+        self.assertFalse((tls / "atlas.key").exists())
+
     def test_existing_runtime_requires_explicit_force(self):
         site = self.module.normalize_site(self.site(), self.directory)
         target = self.directory / "target"

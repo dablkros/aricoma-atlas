@@ -489,6 +489,26 @@ class BackendRuntimeTests(unittest.TestCase):
         self.environment.stop()
         self.temporary.cleanup()
 
+    def test_https_network_and_checkpoint_origin_are_scoped_to_backend(self):
+        marker = self.root / "checkpoint-origin"
+        urls = dict(self.ui_urls, atlas="https://atlas.example.test:8443/")
+        with patch.object(deploy_backend, "CHECKPOINT_ORIGIN", marker):
+            compose = deploy_backend.prepare_runtime(self.config, self.root, urls)
+            doc = yaml.safe_load(compose.read_text())
+            backend = doc["services"]["backend"]
+            self.assertEqual(backend["networks"]["atlas_ui"]["aliases"], ["atlas-operations"])
+            self.assertEqual(doc["networks"]["atlas_ui"]["name"], "atlas-operations-web")
+            self.assertNotIn("atlas_ui", doc["services"]["vpn-worker"]["networks"])
+            self.assertNotIn("ATLAS_CHECKPOINT_ORIGIN", backend["environment"])
+            self.assertEqual(backend["ports"], ["127.0.0.1:8081:8000"])
+            marker.write_text("https://atlas.example.test")
+            with self.assertRaisesRegex(ValueError, "checkpoint-origin"):
+                deploy_backend.prepare_runtime(self.config, self.root, urls)
+            marker.write_text(urls["atlas"].rstrip("/"))
+            compose = deploy_backend.prepare_runtime(self.config, self.root, urls)
+            environment = yaml.safe_load(compose.read_text())["services"]["backend"]["environment"]
+            self.assertEqual(environment["ATLAS_CHECKPOINT_ORIGIN"], marker.read_text())
+
     def test_vpn_writer_identity_is_mounted_only_when_provisioned(self):
         identity = self.root / '.runtime/openbao-vpn-profile-writer.json'
         compose = deploy_backend.prepare_runtime(self.config, self.root, self.ui_urls)

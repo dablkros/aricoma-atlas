@@ -114,6 +114,16 @@ def main():
     parser.add_argument("--group", default="atlas")
     args = parser.parse_args()
 
+    # install.sh can re-import a legacy checkout on every update. Never
+    # silently discard a migrated UI or restore its retired LAB trust root.
+    installed = args.target_root / ".runtime/proxy.yaml"
+    if installed.is_file() and "atlas" in yaml.safe_load(installed.read_text())["services"]:
+        if "atlas" not in yaml.safe_load(args.source.read_text())["services"]:
+            raise RuntimeError(
+                "Checkout proxy.yaml omits the installed Atlas UI. Update the source "
+                "configuration or move it aside to preserve installed TLS."
+            )
+
     target = import_config(
         args.source,
         args.target_root,

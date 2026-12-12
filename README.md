@@ -239,7 +239,7 @@ V aktuálnom beta prostredí:
 - OpenBao API je bindnuté na loopback adresu,
 - NetBox, Oxidized a Zabbix UI sú publikované cez spoločný Nginx a HTTPS,
 - Atlas backend je publikovaný iba na loopback adrese `127.0.0.1:8081`,
-- Atlas Operations UI nie je pripojené do Nginx, pretože používateľská autentifikácia je rozsah nasledujúceho milestone,
+- Atlas Operations UI môže používať HTTPS na samostatnom DNS mene cez Nginx. Prístup k dátam cez HTTPS vyžaduje prihlásenie administrátora,
 - Oxidized web/API nemá publikovaný host port,
 - Nginx vyžaduje konkrétnu management IP a explicitný CIDR allowlist,
 - Nginx → backend komunikácia prebieha cez HTTP v oddelených lokálnych Docker sieťach,
@@ -588,7 +588,7 @@ curl -i http://127.0.0.1:8081/api/health
 sudo atlasctl backend logs -f
 ```
 
-Verejné sprístupnenie cez Nginx je odložené do momentu, keď bude definovaná autentifikácia a autorizácia Atlas API.
+Postup zapnutia HTTPS pre Operations UI opisuje [konfigurácia lokality](docs/site-configuration.md#enable-https-on-an-existing-lab-vm).
 
 Lokálne spustenie po aktivácii virtual environmentu:
 
@@ -713,7 +713,7 @@ Atlas touto operáciou synchronizuje iba desired runtime inventory. Configuratio
 
 ### Kontajnerová dostupnosť
 
-Milestone 4 dopĺňa backend kontajneru AppRole identity, Oxidized runtime inventory a interné siete OpenBao, NetBoxu a Oxidized. `POST /api/oxidized/sync` preto používa v kontajnerovom deploymente tú istú `OxidizedSyncService` ako `sudo atlasctl oxidized reconcile`. Atlas API a UI zostávajú dostupné iba cez host loopback; Nginx ingress sa nemení.
+Milestone 4 dopĺňa backend kontajneru AppRole identity, Oxidized runtime inventory a interné siete OpenBao, NetBoxu a Oxidized. `POST /api/oxidized/sync` preto používa v kontajnerovom deploymente tú istú `OxidizedSyncService` ako `sudo atlasctl oxidized reconcile`. Lokálny port ostáva na loopbacku. Služba `atlas` v konfigurácii proxy pridáva HTTPS cez samostatnú Docker sieť.
 
 ## Atlas Operations UI — Milestone 4
 
@@ -904,7 +904,15 @@ udalosti obsahujú identitu aktéra a rolu, nikdy nie heslo alebo session token.
 
 ### Bezpečný manuálny prístup
 
-Backend zostáva publikovaný iba na `127.0.0.1:8081`; Atlas hostname ani route sa do Nginx nepridáva. Na VM možno overiť liveness:
+Pre Check Point otvor HTTPS adresu Atlasu vypísanú pri deployi. Na existujúcej
+LAB VM s certifikátmi od Atlas Lab CA použi jednorazovo
+`sudo ./update.sh --enable-lab-ui`. Príkaz zálohuje konfiguráciu a vydá novú
+spoločnú LAB CA a certifikát pre Atlas, NetBox a ďalšie nakonfigurované služby.
+Záznam `atlas.<doména NetBoxu>` nasmeruj na management IP a na klientovi
+nahraď dôveryhodnú LAB CA podľa [postupu](docs/site-configuration.md#enable-https-on-an-existing-lab-vm).
+[Check Point](docs/checkpoint-snx.md) vyžaduje aj samostatnú konfiguráciu hostiteľa.
+
+Lokálnu dostupnosť backendu na VM overíš príkazom
 
 ```bash
 curl http://127.0.0.1:8081/api/health

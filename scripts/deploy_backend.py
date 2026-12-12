@@ -27,11 +27,13 @@ from atlas.openbao_client import (  # noqa: E402
     OpenBaoNotFound,
 )
 from atlas.deployment import (  # noqa: E402
+    ATLAS_UI_NETWORK,
     NETBOX_NETWORK,
     OPENBAO_NETWORK,
     OXIDIZED_NETWORK,
     ZABBIX_NETWORK,
     compose,
+    ensure_network,
     wait_healthy,
     write_yaml,
 )
@@ -54,6 +56,7 @@ OPENBAO_URL = "http://127.0.0.1:18200"
 BACKEND_SECRET_PATH = "backend"
 OPERATOR_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,256}")
 ADMIN_BOOTSTRAP_PATH = Path(".runtime/auth/bootstrap-admin.json")
+CHECKPOINT_ORIGIN = Path("/etc/atlas/checkpoint-origin")
 ADMIN_MARKER_PATH = Path(".runtime/auth/admin-configured")
 PPP_DEVICE_PATH = Path("/dev/ppp")
 TUN_DEVICE_PATH = Path("/dev/net/tun")
@@ -589,7 +592,7 @@ def prepare_runtime(
         raise ValueError("tun_device_available must be a boolean")
     selection = selection or load_components(root / ".runtime/components.yaml")
     required_ui_urls = set(selection.ingress_services)
-    if not isinstance(ui_urls, dict) or set(ui_urls) != required_ui_urls:
+    if not isinstance(ui_urls, dict) or set(ui_urls) - {"atlas"} != required_ui_urls:
         raise RuntimeError(
             "Atlas backend UI URLs do not match the selected components"
         )
@@ -849,9 +852,10 @@ def prepare_runtime(
             "ATLAS_ZABBIX_URL": "http://atlas-zabbix-web:8080/api_jsonrpc.php",
             "ATLAS_ZABBIX_UI_URL": ui_urls["zabbix"],
         })
-    checkpoint_origin = Path("/etc/atlas/checkpoint-origin")
-    if checkpoint_origin.is_file():
-        origin = checkpoint_origin.read_text().strip()
+    if CHECKPOINT_ORIGIN.is_file():
+        origin = CHECKPOINT_ORIGIN.read_text().strip()
+        if "atlas" in ui_urls and origin != ui_urls["atlas"].rstrip("/"):
+            raise ValueError(f"Set {CHECKPOINT_ORIGIN} to {ui_urls['atlas'].rstrip('/')}")
         if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", origin):
             raise ValueError("Invalid Check Point origin")
         environment["ATLAS_CHECKPOINT_ORIGIN"] = origin
@@ -862,6 +866,11 @@ def prepare_runtime(
         "netbox": {"external": True, "name": NETBOX_NETWORK},
         "vpn_control": {"internal": True},
     }
+    if "atlas" in ui_urls:
+        if network["container_port"] != 8000:
+            raise ValueError("Atlas HTTPS requires backend container_port 8000")
+        service_networks["atlas_ui"] = {"aliases": ["atlas-operations"]}
+        external_networks["atlas_ui"] = {"external": True, "name": ATLAS_UI_NETWORK}
     if selection.enabled("oxidized"):
         service_networks["oxidized"] = {}
         external_networks["oxidized"] = {"external": True, "name": OXIDIZED_NETWORK}
@@ -1053,6 +1062,8 @@ def main():
         print("[OK] Atlas backend runtime prepared; image not built and container not started")
         return
 
+    if "atlas" in proxy_config["services"]:
+        ensure_network(ATLAS_UI_NETWORK)
     deploy_runtime(config, compose_file)
     network = config["network"]
     print(

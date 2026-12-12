@@ -28,6 +28,12 @@ tls:
   ca_certificate: ./tls/ca.crt
 
 services:
+  # LAB mode derives atlas.<NetBox domain>. For existing TLS, opt in with
+  # an atlas service and a certificate that covers the chosen hostname.
+  # atlas:
+  #   hostname: atlas.atlas.example.internal
+  #   certificate: ./tls/server-fullchain.pem
+  #   private_key: ./tls/server.key
   # Keep netbox and only the optional components selected during install.
   # Example: --components zabbix means netbox + zabbix, without oxidized.
   netbox:

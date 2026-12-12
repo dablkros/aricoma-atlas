@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from atlas.deployment import ROOT, NETBOX_NETWORK, OXIDIZED_NETWORK, ZABBIX_NETWORK
+from atlas.deployment import ROOT, ATLAS_UI_NETWORK, NETBOX_NETWORK, OXIDIZED_NETWORK, ZABBIX_NETWORK
 from atlas.deployment import optional_secret, run, write_private, write_yaml
 
 HOSTNAME = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -41,7 +41,7 @@ def load_config(path=None, validate_tls=True):
     if not isinstance(image, str) or not re.fullmatch(r"[a-zA-Z0-9./_-]+:[0-9][a-zA-Z0-9._-]*", image):
         raise ValueError("Proxy docker_image must use an explicit version tag")
     service_names = set(config["services"])
-    supported_services = {"netbox", "oxidized", "zabbix"}
+    supported_services = {"atlas", "netbox", "oxidized", "zabbix"}
     if "netbox" not in service_names or not service_names <= supported_services:
         missing = "netbox" if "netbox" not in service_names else "none"
         unexpected = ", ".join(sorted(service_names - supported_services)) or "none"
@@ -118,9 +118,22 @@ def password_hash(password):
 def render_nginx(config):
     proxy = config["proxy"]
     allow = "\n".join(f"        allow {network};" for network in proxy["allowed_networks"])
+    maps = ""
+    if "atlas" in config["services"]:
+        maps = """
+    map "$uri:$http_upgrade" $atlas_upgrade {
+        default "";
+        ~^/api/prophylaxis/runs/[a-f0-9-]+/authentication/view:websocket$ websocket;
+    }
+    map $atlas_upgrade $atlas_connection {
+        default upgrade;
+        "" close;
+    }
+"""
     servers = []
     for name, service in config["services"].items():
         upstream = {
+            "atlas": "atlas-operations:8000",
             "netbox": "atlas-netbox:8080",
             "oxidized": "atlas-oxidized:8888",
             "zabbix": "atlas-zabbix-web:8080",
@@ -130,6 +143,18 @@ def render_nginx(config):
             authentication = ('        auth_basic "Atlas Oxidized";\n'
                               '        auth_basic_user_file /etc/atlas/oxidized.htpasswd;\n')
         authorization = '            proxy_set_header Authorization "";\n' if name == "oxidized" else ""
+        if name == "atlas":
+            authentication = """        access_log off;
+        if ($ssl_server_name != $host) { return 421; }
+"""
+            authorization = """            proxy_http_version 1.1;
+            proxy_set_header Upgrade $atlas_upgrade;
+            proxy_set_header Connection $atlas_connection;
+            proxy_set_header Sec-WebSocket-Extensions "";
+            proxy_set_header X-Atlas-CLI "";
+            proxy_set_header Authorization "";
+            proxy_buffering off;
+"""
         unavailable = ""
         if name == "oxidized":
             unavailable = ('        error_page 502 504 =503 @oxidized_unavailable;\n'
@@ -154,7 +179,7 @@ def render_nginx(config):
             proxy_set_header X-Forwarded-Port {proxy['https_port']};
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $remote_addr;
-            proxy_read_timeout 120s;
+            proxy_read_timeout {360 if name == 'atlas' else 120}s;
         }}
     }}
 """)
@@ -173,7 +198,7 @@ http {
         listen 8443 ssl default_server;
         ssl_reject_handshake on;
     }
-""" + "".join(servers) + "}\n"
+""" + maps + "".join(servers) + "}\n"
 
 
 def prepare_runtime(config, secret=None):
@@ -202,6 +227,9 @@ def prepare_runtime(config, secret=None):
     if "zabbix" in config["services"]:
         service_networks.append("zabbix")
     networks = {"netbox": {"external": True, "name": NETBOX_NETWORK}}
+    if "atlas" in config["services"]:
+        service_networks.append("atlas_ui")
+        networks["atlas_ui"] = {"external": True, "name": ATLAS_UI_NETWORK}
     if "oxidized" in config["services"]:
         networks["oxidized"] = {"external": True, "name": OXIDIZED_NETWORK}
     if "zabbix" in config["services"]:

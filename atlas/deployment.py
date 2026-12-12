@@ -12,6 +12,7 @@ import yaml
 from atlas.openbao_client import OpenBaoClient, OpenBaoNotFound
 
 ROOT = Path(__file__).resolve().parent.parent
+ATLAS_UI_NETWORK = "atlas-operations-web"
 NETBOX_NETWORK = "atlas-netbox-web"
 OXIDIZED_NETWORK = "atlas-oxidized-web"
 OPENBAO_NETWORK = "atlas-openbao-api"

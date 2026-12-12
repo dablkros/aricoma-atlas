@@ -156,6 +156,13 @@ def _egress_profiles(value, allowed_networks):
     return normalized
 
 
+def atlas_hostname(netbox_hostname):
+    hostname = "atlas." + netbox_hostname.partition(".")[2]
+    if not HOSTNAME.fullmatch(hostname):
+        raise ValueError("Cannot derive a valid Atlas hostname from NetBox")
+    return hostname
+
+
 def normalize_site(raw, base, expected_services=SERVICES):
     raw = _mapping(raw, "Site configuration")
     if raw.get("version") != 1:
@@ -170,6 +177,8 @@ def normalize_site(raw, base, expected_services=SERVICES):
 
     services = _mapping(raw.get("services"), "services")
     expected_services = tuple(expected_services)
+    if "atlas" in services and "atlas" not in expected_services:
+        expected_services += ("atlas",)
     if set(services) != set(expected_services):
         raise ValueError(
             "services must contain exactly the selected ingress services: "
@@ -191,6 +200,11 @@ def normalize_site(raw, base, expected_services=SERVICES):
     mode = tls.get("mode", "existing")
     if mode not in {"existing", "lab_generated"}:
         raise ValueError("tls.mode must be existing or lab_generated")
+    if mode == "lab_generated" and "atlas" not in normalized_services:
+        hostname = atlas_hostname(normalized_services["netbox"]["hostname"])
+        if hostname in hostnames:
+            raise ValueError("Derived Atlas hostname conflicts with another service")
+        normalized_services["atlas"] = {"hostname": hostname}
     normalized_tls = {"mode": mode}
     if mode == "existing":
         normalized_tls["ca_certificate"] = _resolve_file(
@@ -364,7 +378,7 @@ def proxy_document(site):
     template["tls"]["ca_certificate"] = site["tls"]["ca_certificate"]
     template["services"] = {
         name: {
-            **template["services"][name],
+            **template["services"].get(name, {}),
             **service,
         }
         for name, service in site["services"].items()

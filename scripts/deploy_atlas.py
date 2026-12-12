@@ -21,7 +21,7 @@ from atlas.openbao_client import (  # noqa: E402
     OpenBaoError,
 )
 from atlas.components import load_components  # noqa: E402
-from atlas.proxy import load_config as load_proxy_config  # noqa: E402
+from atlas.proxy import load_config as load_proxy_config, public_service_urls  # noqa: E402
 
 
 SCRIPTS_DIR = ROOT / "scripts"
@@ -119,6 +119,10 @@ def parse_args():
         ),
     )
 
+    parser.add_argument(
+        "--enable-lab-ui", action="store_true",
+        help="Add Atlas HTTPS and replace the legacy Atlas LAB CA and server certificate once",
+    )
     return parser.parse_args()
 
 
@@ -630,8 +634,20 @@ def main():
     selection = load_components()
 
     try:
+        if getattr(args, "enable_lab_ui", False):
+            from scripts.lab_ui import enable_lab_ui
+
+            installed = ROOT / ".runtime/proxy.yaml"
+            if Path(os.environ.get("ATLAS_PROXY_CONFIG", installed)) != installed:
+                raise ValueError("LAB migration requires the installed proxy configuration")
+            backup = enable_lab_ui(ROOT)
+            if backup:
+                info(f"Previous LAB TLS and proxy configuration saved in {backup}")
+                info(f"Trust the new public LAB CA on clients from {ROOT}/.runtime/tls/ca.crt")
         # Validate customer DNS, subnets and CA certificates before any deployment.
-        load_proxy_config()
+        proxy = load_proxy_config()
+        if "atlas" in proxy["services"]:
+            info(f"Atlas UI {public_service_urls(proxy)['atlas']} on {proxy['proxy']['listen_address']}")
         header(
             "ARICOMA ATLAS DEPLOY"
         )

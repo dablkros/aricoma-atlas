@@ -6,10 +6,23 @@ from typing import Callable
 
 from fastapi import FastAPI, Request, Response
 
+from atlas.api.errors import AtlasError, _error_response
+from atlas.api.operator_auth import authenticated_principal
 from atlas.api.request_context import assign_request_id
 
 
 logger = logging.getLogger("atlas.api")
+
+
+def _require_ingress_session(request: Request) -> None:
+    # Nginx overwrites the forwarded scheme. Preserve local CLI and health probes.
+    if request.url.scheme != "https" and request.headers.get("x-forwarded-proto") != "https":
+        return
+    path = request.url.path
+    if path in {"/", "/api/auth/login"} or path.startswith("/static/"):
+        return
+    if authenticated_principal(request) is None:
+        raise AtlasError(401, "authentication_required", "Administrator login required")
 
 
 def install_request_middleware(app: FastAPI) -> None:
@@ -18,7 +31,12 @@ def install_request_middleware(app: FastAPI) -> None:
         request_id = assign_request_id(request)
         started = time.perf_counter()
         try:
+            _require_ingress_session(request)
             response = await call_next(request)
+        except AtlasError as exc:
+            response = _error_response(
+                request, status_code=exc.status_code, code=exc.code, message=exc.message
+            )
         except Exception as exc:
             # Exception messages can contain upstream payloads or credentials.
             # Log the type for correlation, while keeping the response and log

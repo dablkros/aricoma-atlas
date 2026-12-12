@@ -1,6 +1,6 @@
 """One in-memory grant per active VPN group, bound to the submitting admin session."""
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
@@ -16,7 +16,8 @@ import socket
 import threading
 import time
 
-from fastapi import APIRouter, Request, WebSocket
+from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocketState
 from atlas.api.errors import AtlasError
 from atlas.api.operator_auth import SESSION_COOKIE, authenticated_principal
 from atlas.vpn.models import VPNConnectivityTestResult, VPNMFATestState
@@ -383,7 +384,10 @@ async def view(ws: WebSocket, run: str):
             writer.close()
         with lock:
             grant.attached = False
-        await ws.close()
+        # A browser may have closed the transport before the relay finished.
+        if ws.application_state != WebSocketState.DISCONNECTED:
+            with suppress(WebSocketDisconnect):
+                await ws.close()
 
 
 @router.post("/checkpoint/discover")

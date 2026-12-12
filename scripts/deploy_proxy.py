@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from atlas.deployment import (  # noqa: E402
-    NETBOX_NETWORK, OXIDIZED_NETWORK, ZABBIX_NETWORK, connect_openbao, ensure_network,
+    ATLAS_UI_NETWORK, NETBOX_NETWORK, OXIDIZED_NETWORK, ZABBIX_NETWORK, connect_openbao, ensure_network,
     wait_healthy,
 )
 from atlas.proxy import ensure_web_secret, load_config, prepare_runtime  # noqa: E402
@@ -71,6 +71,8 @@ def main():
         print("[OK] Nginx configuration and credentials prepared; no containers started")
         return
     networks = [NETBOX_NETWORK]
+    if "atlas" in config["services"]:
+        networks.append(ATLAS_UI_NETWORK)
     if "oxidized" in config["services"]:
         networks.append(OXIDIZED_NETWORK)
     if "zabbix" in config["services"]:

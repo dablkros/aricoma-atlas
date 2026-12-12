@@ -1,4 +1,4 @@
-# Host nginx, inside http {}, replace all example values before installation.
+# Standalone host nginx only. Skip when the integrated Atlas UI is enabled.
 server {
     listen 192.0.2.10:443 ssl;
     server_name atlas.example.org;
@@ -7,15 +7,20 @@ server {
     allow 192.0.2.0/24;
     deny all;
     access_log off;
+    proxy_set_header X-Atlas-CLI "";
+    proxy_set_header Authorization "";
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto https;
     location / {
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Forwarded-Proto https;
         proxy_pass http://127.0.0.1:8081;
     }
     location ~ ^/api/prophylaxis/runs/[a-f0-9-]+/authentication/view$ {
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Atlas-CLI "";
+        proxy_set_header Authorization "";
+        proxy_set_header Sec-WebSocket-Extensions "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_buffering off;

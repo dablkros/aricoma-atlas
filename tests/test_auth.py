@@ -77,6 +77,29 @@ class AtlasAuthenticationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 normalize_username(value)
 
+    def test_https_ingress_requires_session_even_for_read_only_api(self):
+        reader = SecretReader({"auth/local/users/admin": {
+            "username": "admin", "role": "admin", "active": True,
+            "password_hash": hash_password("correct horse battery staple"),
+        }})
+        app = create_app(Settings(environment="test"),
+                         dependencies=SimpleNamespace(openbao=reader, monitoring=None))
+        with TestClient(app) as local:
+            self.assertEqual(local.get("/api/health").status_code, 200)
+            self.assertEqual(local.get("/api/health", headers={"X-Forwarded-Proto": "https"}).status_code, 401)
+        with TestClient(app, base_url="https://atlas.example.test") as client:
+            for path in ("/", "/static/app.js"):
+                self.assertEqual(client.get(path).status_code, 200)
+            for path in ("/api/health", "/openapi.json", "/api/auth/me"):
+                self.assertEqual(client.get(path).status_code, 401)
+            login = client.post("/api/auth/login", json={
+                "username": "admin", "password": "correct horse battery staple",
+            })
+            self.assertEqual(login.status_code, 200)
+            self.assertTrue(all(c.secure for c in client.cookies.jar))
+            self.assertEqual(client.get("/api/health").status_code, 200)
+            self.assertEqual(client.post("/api/auth/logout").status_code, 403)
+
     def test_browser_session_requires_csrf_for_logout(self):
         reader = SecretReader(
             {

@@ -404,6 +404,7 @@ async function submitAdminLogin(event) {
     elements.adminLoginDialog.close();
     renderAdminSession();
     toast(`Signed in as ${principal.username}.`, "success");
+    if (location.protocol === "https:") void loadDashboard();
   } catch (error) {
     elements.adminLoginError.textContent = error.safeMessage || "Sign in failed.";
     elements.adminLoginError.hidden = false;
@@ -424,6 +425,7 @@ async function toggleAdminSession() {
   scheduleAdminExpiry(0);
   renderAdminSession();
   toast("Administrator session ended.", "info");
+  if (location.protocol === "https:") location.reload();
 }
 
 async function testCiscoIntegration() {
@@ -3227,7 +3229,7 @@ function resetCheckpointMethod() {
 }
 
 function checkpointImportError() {
-  if (location.protocol !== 'https:') return 'Check Point requires the Atlas HTTPS address.';
+  if (location.protocol !== 'https:') return 'Open Atlas at its HTTPS address and sign in again. The HTTP tunnel on port 8081 cannot run Check Point.';
   if (!state.authenticated) return 'Sign in as an Atlas administrator to configure Check Point.';
   return '';
 }
@@ -4084,4 +4086,6 @@ elements.inventorySite.addEventListener("change", () => {
   resetInventoryPlan();
 });
 
-refreshAdminSession({ prompt: true }).finally(loadDashboard);
+refreshAdminSession({ prompt: true }).then(signedIn => {
+  if (signedIn || location.protocol !== "https:") return loadDashboard();
+});
