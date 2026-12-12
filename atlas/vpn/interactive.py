@@ -189,6 +189,9 @@ def _wait_ready(grant):
         if state == ("TESTED" if grant.testing else "COLLECTING"):
             return
         if state == "FAILED" and grant.testing:
+            for marker, reason in _STARTUP_FAILURES.items():
+                if (grant.folder / marker).is_file():
+                    raise VPNProphylaxisError(reason)
             if (grant.folder / "target_failed").is_file():
                 raise VPNProphylaxisError("checkpoint_target_failed")
             if (grant.folder / "authenticated").exists():
@@ -229,7 +232,30 @@ def session(connection, targets):
             active.pop(run, None)
 
 
+_STARTUP_FAILURES = {
+    "browser/chromium_exited": "checkpoint_chromium_exited",
+    "browser/Xvfb_exited": "checkpoint_display_failed",
+    "browser/x11vnc_exited": "checkpoint_viewer_failed",
+    "browser/socat_exited": "checkpoint_viewer_failed",
+    "browser_launch_failed": "checkpoint_browser_launch_failed",
+    "browser/crash": "checkpoint_browser_failed",
+    "filter_failed": "checkpoint_filter_failed",
+    "discovery_failed": "checkpoint_discovery_failed",
+    "discovery_timeout": "checkpoint_discovery_failed",
+    "engine_unavailable": "checkpoint_engine_unavailable",
+    "method_missing": "checkpoint_method_missing",
+}
+
 _TEST_FAILURES = {
+    "checkpoint_chromium_exited": ("worker", "Chromium exited. Run the offline browser check on the Atlas host to verify sandbox support."),
+    "checkpoint_browser_launch_failed": ("worker", "Docker could not launch the isolated browser. Check the Runtime Manager journal."),
+    "checkpoint_display_failed": ("worker", "The virtual display stopped before sign-in completed."),
+    "checkpoint_viewer_failed": ("worker", "The private browser viewer stopped before sign-in completed."),
+    "checkpoint_browser_failed": ("worker", "The isolated browser stopped before sign-in completed."),
+    "checkpoint_filter_failed": ("worker", "The worker could not install its network isolation rules."),
+    "checkpoint_discovery_failed": ("worker", "The worker could not refresh gateway authentication methods."),
+    "checkpoint_engine_unavailable": ("worker", "The worker could not start snx-rs."),
+    "checkpoint_method_missing": ("validation", "The saved SAML method is no longer available. Repeat discovery."),
     "checkpoint_cancelled": ("worker", "The test was cancelled."),
     "checkpoint_denied": ("validation", "Check the saved profile, SAML method, customer and Site assignment."),
     "checkpoint_timeout": ("worker", "The Check Point worker timed out."),

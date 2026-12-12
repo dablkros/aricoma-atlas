@@ -4,20 +4,28 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
 
 root = Path('/lease')
 os.environ.update(DISPLAY=':99', HOME='/tmp')
 children = []
+self_test = sys.argv[1:] == ['--self-test']
 
 
 def start(*args):
-    children.append(subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    # Diagnostics are available only in the networkless, blank-page self-test.
+    stderr = None if self_test and args[0] == 'chromium' else subprocess.DEVNULL
+    children.append(subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=stderr))
 
 
 def check():
-    if any(c.poll() is not None for c in children):
-        raise RuntimeError('browser_process_exited')
+    for child in children:
+        if child.poll() is not None:
+            # Only fixed executable names, never command arguments or browser output.
+            name = child.args[0]
+            (root / (name + '_exited')).touch()
+            raise RuntimeError(name + '_exited')
 
 
 def keyboard(*args, input=None):
@@ -26,7 +34,8 @@ def keyboard(*args, input=None):
 
 
 try:
-    hosts = json.loads((root / 'hosts').read_text())
+    hosts = {'vpn.example.org': '192.0.2.1'} if self_test else json.loads((root / 'hosts').read_text())
+    Path('/tmp/.X11-unix').mkdir(mode=0o700, exist_ok=True)
     policy = dict(URLBlocklist=['*'], URLAllowlist=['https://.' + h + ':443' for h in hosts]
                   + ['http://127.0.0.1:7779'], DownloadRestrictions=3,
                   DeveloperToolsAvailability=2, PasswordManagerEnabled=False,
@@ -61,6 +70,15 @@ try:
             if time.monotonic() > end:
                 raise TimeoutError()
             time.sleep(.1)
+        if self_test:
+            with socket.socket(socket.AF_UNIX) as view:
+                view.settimeout(4)
+                view.connect('/lease/view')
+                if view.recv(4, socket.MSG_WAITALL) != b'RFB ':
+                    raise RuntimeError('invalid_viewer_handshake')
+            check()
+            print('Chromium window and private VNC relay ready')
+            sys.exit(0)
         (root / 'start').chmod(0o666)
         (root / 'ready').touch()
         server.settimeout(150)
@@ -75,7 +93,8 @@ try:
         check()
         time.sleep(.25)
 finally:
-    (root / 'crash').touch()
+    if not self_test:
+        (root / 'crash').touch()
     for child in reversed(children):
         if child.poll() is None:
             child.terminate()

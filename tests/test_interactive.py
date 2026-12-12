@@ -69,6 +69,21 @@ class BrowserTests(unittest.TestCase):
                 else:
                     self.assertEqual(response.json(), payload)
 
+    def test_startup_error_is_reported_before_authentication(self):
+        grant = self.grant
+        grant.testing = True
+        (grant.folder / "browser").mkdir()
+        (grant.folder / "failed").touch()
+        for marker, reason in auth._STARTUP_FAILURES.items():
+            with self.subTest(marker=marker):
+                path = grant.folder / marker
+                path.touch()
+                with self.assertRaises(auth.VPNProphylaxisError) as error:
+                    auth._wait_ready(grant)
+                self.assertEqual(error.exception.code, reason)
+                self.assertIn(reason, auth._TEST_FAILURES)
+                path.unlink()
+
     def test_owner(self):
         self.assertEqual(self.client.get(self.path).json()["customer"], "tenant")
         self.client.cookies.set("atlas_admin_session", "two")
@@ -260,7 +275,8 @@ class InteractiveConnectivityTests(unittest.TestCase):
                 (folder / "filtered").touch()
             elif role == "browser":
                 self.assertEqual(network, "container:" + "a" * 64)
-                (folder.parent / "deadline").write_text(str(int(time.time() + 120)))
+                # The browser must be available before the OTP countdown starts.
+                (folder / "ready").touch()
             else:
                 self.fail("A connectivity test must never launch the collector")
             return "a" * 64
@@ -321,6 +337,7 @@ class InteractiveConnectivityTests(unittest.TestCase):
                                 break
                             time.sleep(.01)
                         self.assertTrue((folder / "operator-ready").exists())
+                        (folder / "deadline").write_text(str(int(time.time() + 120)))
                         upstream.settimeout(3)
                         upstream.sendall(b"synthetic viewport")
                         self.assertEqual(ws.receive_bytes(), b"synthetic viewport")

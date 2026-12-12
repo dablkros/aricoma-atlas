@@ -95,6 +95,9 @@ class Runtime:
             kwargs.update(cap_add=['NET_ADMIN'], sysctls={'net.ipv4.ip_forward': '0'}, extra_hosts={policy['gateway']: policy['gateway_address']})
             kwargs['tmpfs']['/run'] = 'rw,nosuid,nodev,size=16m'
         if role == 'browser':
+            # Docker SDK expects the JSON content here, not a CLI file path.
+            profile = Path(__file__).with_name('browser-seccomp.json').read_text()
+            kwargs['security_opt'].append('seccomp=' + profile)
             kwargs['shm_size'] = '256m'
         try:
             container = self.client.containers.create(image.id, **kwargs)

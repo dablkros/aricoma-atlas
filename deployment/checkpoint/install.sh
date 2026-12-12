@@ -7,6 +7,7 @@ test "$(findmnt -no FSTYPE /run)" = tmpfs
 install -d -m 0755 /usr/local/lib/atlas-checkpoint
 python3 -m venv /usr/local/lib/atlas-checkpoint/venv
 /usr/local/lib/atlas-checkpoint/venv/bin/python -m pip install --disable-pip-version-check -r deployment/checkpoint/requirements.txt
+install -o root -g root -m 0644 deployment/checkpoint/browser-seccomp.json /usr/local/lib/atlas-checkpoint/
 for module in broker runtime request runtime_profile; do
     install -o root -g root -m 0644 "deployment/checkpoint/${module}.py" /usr/local/lib/atlas-checkpoint/
 done

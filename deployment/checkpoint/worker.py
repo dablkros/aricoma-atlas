@@ -115,6 +115,7 @@ async def run():
         (root / "filtered").touch()
         return
     if config["login"] not in methods:
+        (root / "method_missing").touch()
         raise ValueError()
     (root / "filtered").touch()
     async with asyncio.timeout(35):

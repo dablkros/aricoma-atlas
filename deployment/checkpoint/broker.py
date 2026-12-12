@@ -156,7 +156,15 @@ def lease(conn):
                     select.select([conn], [], [], 3)
                 return
             if state == "initial" and (folder / "filtered").exists():
-                browser = launch("browser", key, folder / "browser", network, "12001:12001")
+                try:
+                    launch("browser", key, folder / "browser", network, "12001:12001")
+                except Exception as exc:
+                    report("browser_launch", exc)
+                    (folder / "browser_launch_failed").touch()
+                    mark_failed(folder)
+                    if testing:
+                        select.select([conn], [], [], 3)
+                    return
                 state = "browser"
                 deadline = time.monotonic() + 285
             if state == "browser" and (folder / "authenticated").exists():

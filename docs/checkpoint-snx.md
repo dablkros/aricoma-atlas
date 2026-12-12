@@ -124,6 +124,29 @@ travel over a private Unix socket and stdin, without being written into policy
 files or passed in Chromium arguments. VNC, callback and relay ports are not
 published on the host.
 
+The authentication viewport uses noVNC over the authenticated Atlas WSS
+connection. Operators do not need an SSH tunnel. The connectivity test checks
+TCP/22 only. Application-level SSH verification belongs to the existing
+collector after tunnel validation.
+
+After deployment, check the browser independently of any customer gateway.
+
+    sudo bash /opt/aricoma-atlas/deployment/checkpoint/verify_browser.sh
+
+The offline check starts a blank Chromium window and checks the RFB greeting
+via the private socket. It uses no host mounts, network access or credentials.
+Expect `Chromium window and private VNC relay ready`. If Chromium still reports
+`No usable sandbox`, inspect kernel audit events for user namespace denials.
+Keep the browser sandbox and host security controls enabled.
+
+The browser-only profile in `deployment/checkpoint/browser-seccomp.json` is
+derived from [Moby default.json](https://github.com/moby/profiles/blob/a0fa70805f742f7da15b367770d802ea2a86c68b/seccomp/default.json)
+(Apache 2.0, see LICENSE.moby). Atlas adds masked clone rules for the Chromium
+user, PID and network namespace combinations on amd64 and arm64, unshare for
+CLONE_NEWUSER only and chroot for the inner sandbox. The kernel still checks
+capabilities. The container starts with all capabilities dropped. Review the
+pinned baseline when upgrading Docker or Chromium.
+
 The browser starts with a blank window and sandboxing enabled before declaring
 readiness. The SPA confirms readiness over the authenticated API after noVNC finishes its handshake. The worker then starts snx-rs. The native callback remains
 127.0.0.1:7779. No health request is sent to it. Browser access is revoked and

@@ -77,6 +77,24 @@ class RuntimeManagerTests(unittest.TestCase):
                 self.assertNotIn('ports', options)
                 self.assertNotIn('privileged', options)
                 self.assertEqual(options['cap_drop'], ['ALL'])
+                security = options['security_opt']
+                self.assertEqual(security[0], 'no-new-privileges:true')
+                if role == 'browser':
+                    self.assertEqual(options['user'], '12001:12001')
+                    self.assertTrue(security[1].startswith('seccomp='))
+                    profile = json.loads(security[1].removeprefix('seccomp='))
+                    self.assertEqual(profile['defaultAction'], 'SCMP_ACT_ERRNO')
+                    rules = [r for r in profile['syscalls'] if not r.get('includes', {}).get('caps')
+                             and r['action'] == 'SCMP_ACT_ALLOW']
+                    for syscall in ('mount', 'setns', 'bpf'):
+                        self.assertFalse(any(syscall in r['names'] for r in rules))
+                    unshare = [r['args'] for r in rules if 'unshare' in r['names']]
+                    self.assertEqual(unshare, [[dict(index=0, value=0x10000000, op='SCMP_CMP_EQ')]])
+                    clones = [r['args'][0] for r in rules if 'clone' in r['names']]
+                    self.assertTrue(all(arg['op'] == 'SCMP_CMP_MASKED_EQ' for arg in clones))
+                    self.assertIn(0x70000000, [arg.get('valueTwo') for arg in clones])
+                else:
+                    self.assertEqual(len(security), 1)
                 if role != 'worker':
                     self.assertNotIn('cap_add', options)
                     self.assertEqual(options['network_mode'], 'container:' + worker.id)
