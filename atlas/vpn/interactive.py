@@ -21,7 +21,8 @@ from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from atlas.api.errors import AtlasError
 from atlas.api.operator_auth import SESSION_COOKIE, authenticated_principal
-from atlas.vpn.checkpoint import CheckpointError, hostname
+from atlas.vpn.checkpoint import CheckpointError, Profile, hostname
+from fastapi.responses import JSONResponse
 from atlas.vpn.models import VPNConnectivityTestResult, VPNMFATestState, public_gateway_ipv4
 from atlas.vpn.worker_client import InteractiveTestTarget
 from atlas.vpn.prophylaxis_client import VPNAnsibleBackend, VPNProphylaxisError
@@ -58,6 +59,7 @@ class Grant:
     folder: Path | None
     cancelled: threading.Event = field(default_factory=threading.Event)
     operator_ready: threading.Event = field(default_factory=threading.Event)
+    local_claimed: bool = False
     attached: bool = False
     testing: bool = False
     closing: bool = False
@@ -85,6 +87,18 @@ class Grant:
         if (self.folder / "authenticated").exists():
             return "VALIDATING_TUNNEL"
         deadline = self.deadline()
+        if getattr(self.connection, "checkpoint_browser", "isolated") == "ssh":
+            if deadline and deadline <= time.time():
+                return "AUTH_TIMEOUT"
+            if self.local_claimed:
+                return "SSH_AUTHENTICATING"
+            if (self.folder / "local-url").is_socket():
+                return "SSH_LINK"
+            if (self.folder / "ssh_connected").exists():
+                return "SSH_WAITING"
+            if (self.folder / "ssh/control").is_socket():
+                return "SSH_REQUIRED"
+            return "CONNECTING"
         if deadline:
             if deadline <= time.time():
                 return "AUTH_TIMEOUT"
@@ -148,6 +162,8 @@ def _lease(grant, targets):
         control.sendall((json.dumps(payload) + "\n").encode())
         with control.makefile("rb") as stream:
             key = stream.readline(34).decode().strip()
+            if key == "ssh_unconfigured":
+                raise VPNProphylaxisError("checkpoint_ssh_unconfigured")
             if not re.fullmatch("[0-9a-f]{32}", key):
                 raise VPNProphylaxisError("checkpoint_denied")
             grant.folder = ROOT / key
@@ -247,6 +263,10 @@ def session(connection, targets):
 
 
 _STARTUP_FAILURES = {
+    "ssh_timeout": "checkpoint_ssh_timeout",
+    "ssh_lost": "checkpoint_ssh_lost",
+    "ssh_no_callback": "checkpoint_ssh_no_callback",
+    "ssh_after_callback": "checkpoint_ssh_after_callback",
     "challenge_missing": "checkpoint_challenge_missing",
     "challenge_timeout": "checkpoint_challenge_timeout",
     "destination_denied": "checkpoint_destination_denied",
@@ -270,6 +290,11 @@ _STARTUP_FAILURES = {
 }
 
 _TEST_FAILURES = {
+    "checkpoint_ssh_unconfigured": ("validation", "Run the Atlas updater with ATLAS_CHECKPOINT_SSH_USER set to the approved VM login."),
+    "checkpoint_ssh_no_callback": ("ike", "No browser callback reached the SSH tunnel. Check local network access in the browser and SSH forwarding."),
+    "checkpoint_ssh_after_callback": ("ike", "The callback connection reached the worker, but the VPN client stopped before the tunnel was ready."),
+    "checkpoint_ssh_timeout": ("worker", "The SSH tunnel was not started in time. Open the Atlas SSH profile in Terminal."),
+    "checkpoint_ssh_lost": ("worker", "The SSH session ended before the VPN was ready. Keep Terminal open during sign-in."),
     "checkpoint_challenge_missing": ("ike", "snx-rs returned no SAML sign-in URL. Check the selected login method and IPsec gateway."),
     "checkpoint_challenge_timeout": ("ike", "Timed out waiting for the gateway to start SAML sign-in."),
     "checkpoint_destination_denied": ("ike", "The HTTPS sign-in domain is outside the approved profile. Verify the identity provider before adding a domain."),
@@ -409,6 +434,34 @@ def cancel(request: Request, run: str):
     elif grant and grant.state() not in ("COLLECTING", "VALIDATING_TUNNEL"):
         grant.cancelled.set()
     return {"ok": True}
+
+
+@router.post("/{run}/authentication/local")
+def local_sign_in(request: Request, run: str):
+    grant = lookup(request, run)
+    if not grant or request.headers.getlist("origin") != [os.environ.get("ATLAS_CHECKPOINT_ORIGIN")]:
+        raise AtlasError(403, "authentication_denied", "Access denied")
+    with lock:
+        if grant.local_claimed or grant.state() != "SSH_LINK":
+            raise AtlasError(409, "link_unavailable", "No pending local sign-in")
+        grant.local_claimed = True
+    c = grant.connection
+    try:
+        with socket.socket(socket.AF_UNIX) as channel:
+            channel.settimeout(3)
+            channel.connect(str(grant.folder / "local-url"))
+            with channel.makefile("rb") as stream:
+                raw = stream.readline(16386)
+        if not raw.endswith(b"\n") or len(raw) > 16385:
+            raise ValueError()
+        url = raw[:-1].decode("ascii")
+        Profile(c.gateway_host, (c.gateway_host, *c.checkpoint_auth_hosts)).validate_destination(url)
+        if grant.state() != "SSH_AUTHENTICATING":
+            raise ValueError()
+    except (OSError, ValueError, CheckpointError):
+        grant.cancelled.set()
+        raise AtlasError(409, "link_unavailable", "Cannot start local sign-in") from None
+    return JSONResponse({"url": url}, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @router.post("/{run}/authentication/ready")

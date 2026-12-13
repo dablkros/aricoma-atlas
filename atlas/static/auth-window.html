@@ -7,14 +7,19 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>VPN sign-in · Atlas</title>
   <link rel="stylesheet" href="/static/styles.css?v=20261212-2">
-  <script defer src="/static/auth-browser.js?v=20261212-4"></script>
+  <script defer src="/static/auth-browser.js?v=20261213-1"></script>
 </head>
 <body class="auth-window">
   <header>
     <div><p class="section-kicker">Atlas · VPN sign-in</p><h1>Preparing secure sign-in</h1></div>
     <button class="button cancel" type="button">Cancel sign-in</button>
   </header>
-  <output role="status">Checking your VPN profile and preparing an isolated browser…</output>
+  <output role="status">Checking your VPN profile and preparing sign-in…</output>
+  <section class="ssh-step" hidden>
+    <p>Start the temporary connection to the Atlas VM. Enter your SSH password only in Terminal. Keep Terminal and Atlas open during sign-in.</p>
+    <a class="button button-primary" href="ssh://atlas-vpn">Open Terminal</a>
+    <p>If Terminal does not open, run <code>ssh atlas-vpn</code> on this computer.</p>
+  </section>
   <main class="viewport" hidden></main>
   <footer>Check the address in the remote browser before signing in. Keep the main Atlas tab open.</footer>
 </body>

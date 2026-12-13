@@ -90,7 +90,7 @@ def protect(config, targets):
                    check=True, text=True, timeout=4)
 
 
-async def prepare_sign_in(child, profile):
+async def prepare_sign_in(child, profile, local=None):
     # Only fixed markers and a validated DNS name may cross the lease boundary.
     stage = "challenge_timeout"
     try:
@@ -102,6 +102,9 @@ async def prepare_sign_in(child, profile):
                           for row in Path("/proc/net/tcp").read_text().splitlines()[1:]):
                 await asyncio.sleep(.05)
         stage = "browser_handoff_failed"
+        if local:
+            (root / "deadline").write_text(str(int(time.time()) + 119))
+            return asyncio.create_task(local.deliver(url))
         async with asyncio.timeout(3):
             _, writer = await asyncio.open_unix_connection(str(root / "browser/start"))
             try:
@@ -123,9 +126,35 @@ async def prepare_sign_in(child, profile):
         raise
 
 
+async def authenticate(child, profile, local):
+    handoff = await prepare_sign_in(child, profile, local)
+    try:
+        async with asyncio.timeout(120):
+            while child.returncode is None:
+                if handoff and handoff.done() and handoff.exception():
+                    (root / "browser_handoff_failed").touch()
+                    raise handoff.exception()
+                if not local and (root / "browser/crash").exists():
+                    raise ValueError()
+                if Path("/sys/class/net/snx-xfrm").exists():
+                    return
+                await asyncio.sleep(.2)
+        raise ValueError()
+    except (ValueError, TimeoutError):
+        if local:
+            marker = "ssh_after_callback" if (root / "callback_connected").exists() else "ssh_no_callback"
+            (root / marker).touch()
+        raise
+    finally:
+        if handoff:
+            handoff.cancel()
+            await asyncio.gather(handoff, return_exceptions=True)
+
+
 async def run():
     config = json.loads((root / "policy").read_text())
-    profile = Profile(config["gateway"], tuple(config["hosts"]) or (config["gateway"],), config.get("port", 443))
+    destinations = config.get("destinations", config["hosts"])
+    profile = Profile(config["gateway"], tuple(destinations) or (config["gateway"],), config.get("port", 443))
     targets = [str(ipaddress.IPv4Address(t)) for t in config["targets"]]
     if json.loads(Path("/etc/atlas/snx-linux.json").read_text()) != {"os_name": "Linux"}:
         raise ValueError()
@@ -151,23 +180,33 @@ async def run():
         (root / "method_missing").touch()
         raise ValueError()
     (root / "filtered").touch()
-    async with asyncio.timeout(35):
-        while not (root / "browser/ready").exists():
-            await asyncio.sleep(.2)
-    async with asyncio.timeout(120):
-        while not (root / "operator-ready").exists():
-            await asyncio.sleep(.2)
+    local = None
+    if config.get("browser") == "ssh":
+        from local_browser import LocalBrowser
+        local = LocalBrowser(root, config)
+    try:
+        if local:
+            await local.attach()
+        else:
+            async with asyncio.timeout(35):
+                while not (root / "browser/ready").exists():
+                    await asyncio.sleep(.2)
+            async with asyncio.timeout(120):
+                while not (root / "operator-ready").exists():
+                    await asyncio.sleep(.2)
+    except BaseException:
+        if local:
+            local.close()
+        raise
     async with process(profile.command(config["login"]) + ["--no-dns=true"]) as child:
-        await prepare_sign_in(child, profile)
-        async with asyncio.timeout(120):
-            while child.returncode is None:
-                if (root / "browser/crash").exists():
-                    raise ValueError()
-                if Path("/sys/class/net/snx-xfrm").exists():
-                    break
-                await asyncio.sleep(.2)
-        if child.returncode is not None:
-            raise ValueError()
+        try:
+            if local:
+                await local.supervise(authenticate(child, profile, local))
+            else:
+                await authenticate(child, profile, None)
+        finally:
+            if local:
+                local.close()
         (root / "authenticated").touch()
         async with asyncio.timeout(20):
             while child.returncode is None:

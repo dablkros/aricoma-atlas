@@ -13,7 +13,7 @@ function fixture(blocked = false) {
   const dialog = {dataset: {}, querySelector: doc.querySelector,
     showModal() { this.open = true; this.shown = true; }, close() { this.open = false; }};
   const calls = [];
-  const child = {document: doc, location: {pathname: '/static/auth-window.html'},
+  const child = {document: doc, location: {pathname: '/static/auth-window.html', replace(url) { this.destination = url; }},
     closed: false, close() { this.closed = true; }};
   const statuses = [];
   const viewer = {
@@ -32,7 +32,10 @@ function fixture(blocked = false) {
     }},
     setTimeout: fn => fn(),
     apiRequest: async (url, opts) => {
-      if (opts.method) { calls.push(opts.method); return {}; }
+      if (opts.method) {
+        calls.push(opts.method);
+        return url.endsWith('/local') ? {url:'https://login.example.org/start'} : {};
+      }
       const state = statuses.shift();
       assert.ok(state, 'unexpected poll');
       if (state === 'AUTHENTICATING') await viewer.onconnect();
@@ -52,6 +55,13 @@ function fixture(blocked = false) {
 }
 
 (async () => {
+  const local = fixture();
+  await local.run('CONNECTING', 'SSH_REQUIRED', 'SSH_WAITING', 'SSH_LINK', 'SSH_AUTHENTICATING',
+    'VALIDATING_TUNNEL', 'FINISHED');
+  assert.equal(local.child.location.destination, 'https://login.example.org/start');
+  assert.deepEqual(local.calls, ['POST']);
+  assert.equal(local.child.closed, false);
+  assert.equal(local.viewer.onconnect, undefined);
   const failed = fixture();
   await failed.run('CONNECTING', 'AUTH_REQUIRED', 'AUTHENTICATING', 'FAILED', 'FINISHED');
   assert.equal(failed.child.closed, false);

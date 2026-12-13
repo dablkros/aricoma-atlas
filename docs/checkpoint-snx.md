@@ -44,17 +44,72 @@ The old policy file is no longer consulted and may be archived by the administra
    `login.microsoftonline.com`, `aadcdn.msauth.net` and `aadcdn.msftauth.net`.
    Add exact redirect and asset domains required by the customer's login flow.
    The preset is a starting list and does not guarantee coverage of every tenant.
-5. Review and save the profile, then assign it to the intended Site.
+5. Choose **Isolated browser on Atlas** or **This browser via SSH**. Review
+   and save the profile, then assign it to the intended Site.
 6. Use Test VPN with a device in the customer's management VRF. The test probes
    only that device's TCP port 22. Complete login and MFA yourself in the original
-   provider page shown by the embedded browser.
+   provider page in the selected browser.
 
 The method and domain list are stored as secret-free VPN metadata in SQLite
-schema version 2. Existing profiles are migrated without changing Fortinet
+schema version 4. Existing profiles are migrated without changing Fortinet
 credentials. Previously saved Check Point profiles without a method must be
 updated before testing. The PATCH connection API accepts `checkpoint_login`
 and `checkpoint_auth_hosts`. Microsoft passwords and tokens are never stored
 in the profile or sent to OpenBao.
+
+## Local sign-in via OpenSSH
+
+Existing profiles default to the isolated browser. For local sign-in, authorize
+one non-root VM login during the update. Run the following in the VM checkout
+as that operator. Later updates retain the setting. To revoke it, remove the
+root-owned /usr/local/lib/atlas-checkpoint/ssh-user file between jobs.
+
+    sudo ATLAS_CHECKPOINT_SSH_USER="$USER" ./update.sh
+
+The operator account must be separate from the Atlas backend user. OpenSSH
+must allow local stream-local forwarding for this account. No SSH password,
+private key or destination port is part of a customer profile. On the Mac,
+configure an OpenSSH alias before any wildcard defaults, using the VM's
+verified name and your own login. Verify the host key independently first.
+
+    Host atlas-vpn
+        HostName atlas.example.org
+        User operator
+        Port 22
+        StrictHostKeyChecking yes
+        ForwardAgent no
+        ForwardX11 no
+        ControlMaster no
+        ControlPath none
+        ExitOnForwardFailure yes
+        ServerAliveInterval 10
+        ServerAliveCountMax 2
+        LocalForward 127.0.0.1:7779 /run/atlas-checkpoint/ssh/callback
+        RemoteCommand /usr/bin/python3 -I /usr/local/lib/atlas-checkpoint/ssh_session.py
+
+For an existing profile choose **Test VPN → Sign-in browser → This browser via
+SSH → Save browser for this profile**. During a test or collection choose
+**Open Terminal**. Authorize the system SSH handler and authenticate to the VM
+in Terminal. If the handler is unavailable run **ssh atlas-vpn** while Atlas
+is waiting. Return to the Atlas sign-in window. For collection or blocked
+pop-ups use **Open sign-in window** when prompted. Keep the main Atlas tab
+and SSH session open. Cancel from Atlas if you close the provider tab.
+
+The SSH command holds a temporary control socket. Only the approved VM UID
+can attach and forward the native loopback callback. The backend retrieves
+the validated HTTPS URL once through a separate socket and releases it only
+to the owning administrator session with Origin and CSRF checks. The browser
+opens the provider page directly. The worker does not launch Chromium in this
+mode. SSH ends after authentication, timeout, cancellation or worker exit.
+
+Local sign-in is opt-in. The local browser controls DNS, redirects, cookies,
+history and local network permissions. Atlas validates the initial destination
+but cannot enforce the isolated browser's subsequent navigation policy or
+clear local history. Use the isolated mode when this isolation is required.
+The local computer must resolve the sign-in domain and trust its certificate.
+Existing SSO and MFA prompts depend on identity provider policy. If the port
+is in use, never start authentication until the conflicting service is closed.
+Do not test the callback with an HTTP probe or share sign-in URLs.
 
 ## Troubleshoot discovery
 
@@ -134,14 +189,14 @@ travel over a private Unix socket and stdin, without being written into policy
 files or passed in Chromium arguments. VNC, callback and relay ports are not
 published on the host.
 
-For Check Point **Test VPN**, Atlas opens a separate sign-in window on the
+In isolated mode for Check Point **Test VPN**, Atlas opens a separate sign-in window on the
 operator's click. If pop-ups are blocked, it uses the embedded dialog. Keep
 the main tab open. Closing the sign-in window during authentication cancels
 the test. The browser window closes after authentication or shows the failure
 reason if startup failed. The SAML navigation and callback stay inside the
 isolated session. Collection runs continue to use the embedded dialog.
 
-The authentication viewport uses noVNC over the authenticated Atlas WSS
+The isolated authentication viewport uses noVNC over the authenticated Atlas WSS
 connection. Operators do not need an SSH tunnel. The connectivity test checks
 TCP/22 only. Application-level SSH verification belongs to the existing
 collector after tunnel validation.

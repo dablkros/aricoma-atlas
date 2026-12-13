@@ -1,6 +1,6 @@
 FROM python:3.13.16-slim-bookworm AS worker
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils iproute2 nftables libssl3 libstdc++6 libdbus-1-3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils socat iproute2 nftables libssl3 libstdc++6 libdbus-1-3 && rm -rf /var/lib/apt/lists/*
 RUN set -eu; case "$TARGETARCH" in \
  amd64) arch=x86_64; digest=bbfa3e0295a25215e27778013858fab97c9f3542fe6e6a6e7b2b2009b8ba2c50;; \
  arm64) arch=arm64; digest=12e4d1cbfe4e6931afadaa1cb032101722746a563a2798645344bcd6ca119787;; \
@@ -11,7 +11,7 @@ RUN set -eu; case "$TARGETARCH" in \
  snx-rs --version | grep -F '6.7.2'; snx-rs --help >/tmp/help; \
  for opt in '-m, --mode' '-o, --login-type' '-s, --server-name' --client-logging-data --no-dns --log-level --tunnel-type; do grep -F -- "$opt" /tmp/help; done
 COPY deployment/vpn/snx-linux.json /etc/atlas/snx-linux.json
-COPY atlas/vpn/checkpoint.py deployment/checkpoint/worker.py /app/
+COPY atlas/vpn/checkpoint.py deployment/checkpoint/worker.py deployment/checkpoint/local_browser.py /app/
 HEALTHCHECK --interval=5s CMD test -e /lease/filtered
 CMD ["python","-B","/app/worker.py"]
 

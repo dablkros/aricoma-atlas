@@ -179,6 +179,10 @@ vm.runInContext(app.slice(start, end), context);
   };
   await review();
   assert.match(select('review').textContent, /Automatic DNS/);
+  assert.equal(select('browser').value, 'isolated');
+  select('browser').value = 'ssh';
+  await select('browser').emit('change');
+  assert.equal(select('apply').disabled, true);
   select('ipv4').value = '8.8.8.8';
   for (const id of ['ipv4','gateway','port','tenant','vrf','id']) {
     await select(id).emit('input');
@@ -203,7 +207,7 @@ vm.runInContext(app.slice(start, end), context);
     allowed_prefixes:[], driver:'checkpoint-snx', vendor:'checkpoint', protocol:'ipsec',
     gateway_host:'vpn.example.org', gateway_port:443, auth_method:'interactive_saml',
     administrative_status:'enabled', secret_ref:'vpn/connections/example-vpn',
-    checkpoint_gateway_ipv4:'8.8.8.8', checkpoint_login:'vpn_example', checkpoint_auth_hosts:['login.microsoftonline.com','aadcdn.msauth.net','aadcdn.msftauth.net','login.example.org'],
+    checkpoint_browser:'ssh', checkpoint_gateway_ipv4:'8.8.8.8', checkpoint_login:'vpn_example', checkpoint_auth_hosts:['login.microsoftonline.com','aadcdn.msauth.net','aadcdn.msftauth.net','login.example.org'],
   });
   assert.equal(calls.slice(startDiscovery).some(({url}) => url.includes('/forticlient/')), false);
   await select('assign').emit('click');

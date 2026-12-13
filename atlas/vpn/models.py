@@ -82,6 +82,7 @@ class VPNConnectionCreate(BaseModel):
     vendor: VPNVendor
     protocol: VPNProtocol
     driver: VPNDriver
+    checkpoint_browser: Literal["isolated", "ssh"] = "isolated"
     checkpoint_gateway_ipv4: str | None = None
     checkpoint_login: str | None = Field(default=None, pattern=r"^vpn_[a-zA-Z0-9_-]{1,120}$")
     checkpoint_auth_hosts: list[str] = Field(default_factory=list, max_length=64)
@@ -105,6 +106,8 @@ class VPNConnectionCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_secret_reference(self):
+        if self.checkpoint_browser == "ssh" and self.auth_method != "interactive_saml":
+            raise ValueError("Local browser requires Check Point SAML")
         if self.checkpoint_gateway_ipv4 is not None:
             if self.driver != "checkpoint-snx" or self.auth_method != "interactive_saml":
                 raise ValueError("Gateway IPv4 override requires Check Point SAML")
@@ -129,6 +132,8 @@ class VPNConnectionCreate(BaseModel):
 
 class VPNConnectionPatch(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    checkpoint_browser: Literal["isolated", "ssh"] | None = None
 
     checkpoint_gateway_ipv4: str | None = None
     checkpoint_login: str | None = Field(default=None, pattern=r"^vpn_[a-zA-Z0-9_-]{1,120}$")

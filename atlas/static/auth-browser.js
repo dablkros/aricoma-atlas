@@ -49,6 +49,16 @@ function openAuthenticationWindow() {
       doc.querySelector('h1').textContent = [info.customer, info.profile, info.provider].join(' · ');
       doc.querySelector('output').textContent = status;
     },
+    ssh(info, text) {
+      this.show(info, text);
+      doc.querySelector('.ssh-step').hidden = info.state !== 'SSH_REQUIRED';
+      doc.querySelector('h1').textContent = [info.customer, info.profile, 'SSH'].join(' · ');
+      doc.querySelector('footer').textContent = 'Only sign in on the verified identity provider page. Return to Atlas when finished.';
+    },
+    navigate(url) {
+      if (this.closed || !url.startsWith('https://')) throw new Error('invalid_link');
+      child.location.replace(url);
+    },
     connect(url) {
       const viewport = doc.querySelector('.viewport');
       viewport.hidden = false;
@@ -58,6 +68,7 @@ function openAuthenticationWindow() {
       if (failure) return;
       failure = true;
       if (!await ready || this.closed) return close();
+      doc.querySelector('.ssh-step').hidden = true;
       doc.querySelector('.viewport').replaceChildren();
       doc.querySelector('.viewport').hidden = true;
       doc.querySelector('h1').textContent = 'VPN sign-in stopped';
@@ -88,6 +99,11 @@ async function watchAuthentication(run, onProgress = null, popup = null) {
     if (dialog.dataset.run !== run) return;
     delete dialog.dataset.run;
     viewport.replaceChildren();
+    dialog.querySelector('.ssh-step').hidden = true;
+    dialog.querySelector('.local-link').hidden = true;
+    dialog.querySelector('.remote-tip').hidden = false;
+    dialog.querySelector('.fullscreen').hidden = false;
+    viewport.hidden = false;
     dialog.close();
   };
   const close = () => {
@@ -118,11 +134,50 @@ async function watchAuthentication(run, onProgress = null, popup = null) {
           }
           return info.result;
         }
-        if (popup?.closed && ['CONNECTING','AUTH_REQUIRED','AUTHENTICATING'].includes(info.state)) await cancel();
+        if (popup?.closed && ['CONNECTING','AUTH_REQUIRED','AUTHENTICATING','SSH_REQUIRED','SSH_WAITING','SSH_LINK'].includes(info.state)) await cancel();
         if (info.state === 'IDLE') throw new Error('test_expired');
         onProgress(info.state, cancel);
       }
-      if (!cancelled && ['AUTH_REQUIRED', 'AUTHENTICATING'].includes(info.state)) {
+      if (!cancelled && ['SSH_REQUIRED','SSH_WAITING','SSH_LINK'].includes(info.state)) {
+        const text = info.state === 'SSH_REQUIRED' ? 'Connect to Atlas using SSH'
+          : info.state === 'SSH_WAITING' ? 'Tunnel ready. Preparing your identity provider…'
+          : 'Continue to your identity provider';
+        if (popup && !await popup.ready) {
+          if (popup.closed) { await cancel(); continue; }
+          popup.close();
+          popup = null;
+        }
+        if (popup) {
+          popup.ssh(info, text);
+          if (info.state === 'SSH_LINK') {
+            const response = await apiRequest(path + '/local', {method:'POST', headers});
+            if (cancelled) continue;
+            popup.navigate(response.url);
+            // The operator owns the cross-origin tab from this point.
+            popup = null;
+            detach();
+          }
+        } else {
+          if (!dialog.open) {
+            dialog.dataset.run = run;
+            dialog.oncancel = event => { event.preventDefault(); cancel(); };
+            dialog.querySelector('.cancel').onclick = cancel;
+            dialog.querySelector('h2').textContent = [info.customer, info.profile].join(' · ');
+            dialog.querySelector('.remote-tip').hidden = true;
+            dialog.querySelector('.fullscreen').hidden = true;
+            viewport.hidden = true;
+            dialog.showModal();
+          }
+          dialog.querySelector('output').textContent = text;
+          dialog.querySelector('.ssh-step').hidden = info.state !== 'SSH_REQUIRED';
+          const open = dialog.querySelector('.local-link');
+          open.hidden = info.state !== 'SSH_LINK';
+          open.onclick = () => {
+            if (!popup) popup = openAuthenticationWindow();
+            if (!popup) toast('Allow pop-ups for Atlas to continue.', 'warning');
+          };
+        }
+      } else if (!cancelled && ['AUTH_REQUIRED', 'AUTHENTICATING'].includes(info.state)) {
         const status = info.deadline
           ? 'Complete sign-in and MFA · ' + Math.max(0, Math.ceil(info.deadline - Date.now()/1000)) + ' s'
           : 'Preparing the identity provider page…';
@@ -187,6 +242,7 @@ async function watchAuthentication(run, onProgress = null, popup = null) {
       await cancel();
       throw error;
     }
+    await cancel();
     toast('Authentication browser unavailable.', 'warning');
   } finally { close(); }
 }

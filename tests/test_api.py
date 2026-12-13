@@ -243,8 +243,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(brand_mark.headers["content-type"], "image/png")
         self.assertEqual(script.headers["Cache-Control"], "no-store")
         self.assertEqual(styles.headers["Cache-Control"], "no-store")
-        self.assertIn("/static/app.js?v=20261213-1", page.text)
-        self.assertIn("/static/auth-browser.js?v=20261212-4", page.text)
+        self.assertIn("/static/app.js?v=20261213-2", page.text)
+        self.assertIn("/static/auth-browser.js?v=20261213-1", page.text)
         self.assertNotIn('id="checkpoint-open"', page.text)
         self.assertNotIn('id="checkpoint-profile"', page.text)
         vpn_import = page.text.split('id="vpn-import-dialog"', 1)[1].split('</dialog>', 1)[0]

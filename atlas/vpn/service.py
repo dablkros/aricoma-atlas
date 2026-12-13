@@ -271,6 +271,7 @@ class VPNRegistryService:
                     "administrative_status": connection.administrative_status,
                     "management_vrf_id": connection.management_vrf_id,
                     "auth_method": connection.auth_method,
+                    "checkpoint_browser": connection.checkpoint_browser,
                 }
                 for connection in connections.items
                 if connection.administrative_status != "disabled"

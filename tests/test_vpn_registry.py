@@ -166,17 +166,19 @@ class VPNRegistryTests(unittest.TestCase):
             versions = database.execute(
                 "SELECT version FROM vpn_registry_migrations ORDER BY version"
             ).fetchall()
-        self.assertEqual(versions, [(1,), (2,), (3,)])
+        self.assertEqual(versions, [(1,), (2,), (3,), (4,)])
 
     def test_v2_upgrade_preserves_existing_connection_on_dns(self):
         record = self.service.create(self.connection())
         with self.store.database() as db:
             db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_gateway_ipv4")
-            db.execute("DELETE FROM vpn_registry_migrations WHERE version=3")
+            db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_browser")
+            db.execute("DELETE FROM vpn_registry_migrations WHERE version>=3")
         migrated = self.service.get(record.connection_id)
         self.assertEqual(migrated.id, record.id)
         self.assertEqual(migrated.gateway_host, record.gateway_host)
         self.assertIsNone(migrated.checkpoint_gateway_ipv4)
+        self.assertEqual(migrated.checkpoint_browser, "isolated")
 
     def test_gateway_override_is_checkpoint_only_and_bound_to_hostname(self):
         fields = self.connection().model_dump()
@@ -187,6 +189,9 @@ class VPNRegistryTests(unittest.TestCase):
                       auth_method="interactive_saml", checkpoint_login="vpn_example")
         record = self.service.create(VPNConnectionCreate(**fields))
         self.assertEqual(self.service.get(record.connection_id).checkpoint_gateway_ipv4, "8.8.8.8")
+        updated = self.service.patch(record.connection_id, VPNConnectionPatch(checkpoint_browser="ssh"))
+        self.assertEqual(self.service.get(record.connection_id).checkpoint_browser, "ssh")
+        self.assertEqual(updated.checkpoint_gateway_ipv4, "8.8.8.8")
         updated = self.service.patch(record.connection_id, VPNConnectionPatch(name="New name"))
         self.assertEqual(updated.checkpoint_gateway_ipv4, "8.8.8.8")
         updated = self.service.patch(record.connection_id, VPNConnectionPatch(gateway_host="other.example.org"))

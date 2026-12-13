@@ -27,6 +27,7 @@ class RuntimeManagerTests(unittest.TestCase):
             with store.database() as db:
                 db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_login")
                 db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_auth_hosts")
+                db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_browser")
                 db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_gateway_ipv4")
                 db.execute("DELETE FROM vpn_registry_migrations WHERE version>=2")
                 db.execute("CREATE TRIGGER refuse BEFORE INSERT ON vpn_registry_migrations "
@@ -39,7 +40,7 @@ class RuntimeManagerTests(unittest.TestCase):
                 db.execute("DROP TRIGGER refuse")
             db.close()
             with store.database() as db:
-                self.assertEqual(db.execute("SELECT max(version) FROM vpn_registry_migrations").fetchone()[0], 3)
+                self.assertEqual(db.execute("SELECT max(version) FROM vpn_registry_migrations").fetchone()[0], 4)
 
     def test_api_rejects_docker_fields_and_ambiguous_operations(self):
         Request = module('request').Request
@@ -149,16 +150,24 @@ class RuntimeManagerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'registry.sqlite3'
             with sqlite3.connect(path) as db:
-                db.execute('CREATE TABLE vpn_connections (connection_id, tenant_id, gateway_host, gateway_port, driver, administrative_status, checkpoint_login, checkpoint_auth_hosts, allowed_prefixes_json, checkpoint_gateway_ipv4)')
-                db.execute('INSERT INTO vpn_connections VALUES (?,?,?,?,?,?,?,?,?,?)',
+                db.execute('CREATE TABLE vpn_connections (connection_id, tenant_id, gateway_host, gateway_port, driver, administrative_status, checkpoint_login, checkpoint_auth_hosts, allowed_prefixes_json, checkpoint_gateway_ipv4, checkpoint_browser)')
+                db.execute('INSERT INTO vpn_connections VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                            ('example', 1, 'vpn.example.org', 443, 'checkpoint-snx', 'enabled',
-                            'vpn_saml', '["login.example.org"]', '["10.20.0.0/16"]', None))
+                            'vpn_saml', '["login.example.org"]', '["10.20.0.0/16"]', None, 'isolated'))
             raw = dict(profile='example', tenant=1, admin='admin', gateway='vpn.example.org',
                        port=443, targets=['10.20.1.1'], job='job-1')
             with patch.object(profile, 'REGISTRY', path), patch.object(profile, 'addresses', return_value='8.8.8.8'), patch.dict(sys.modules, {'request': request_module}):
                 saved = profile.load_profile(request_module.Request.parse(raw))
                 self.assertEqual(saved['login'], 'vpn_saml')
                 self.assertEqual(set(saved['hosts']), {'vpn.example.org', 'login.example.org'})
+                with sqlite3.connect(path) as db:
+                    db.execute("UPDATE vpn_connections SET checkpoint_browser = 'ssh'")
+                db.close()
+                with patch.object(profile, 'addresses', return_value='8.8.8.8') as dns:
+                    local = profile.load_profile(request_module.Request.parse(raw))
+                    self.assertEqual(local['browser'], 'ssh')
+                    self.assertEqual(local['destinations'], ['vpn.example.org', 'login.example.org'])
+                    dns.assert_called_once_with('vpn.example.org')
                 for changed in ({'tenant': 2}, {'gateway': 'other.example.org'}, {'targets': ['10.30.0.1']}):
                     with self.assertRaises(ValueError):
                         profile.load_profile(request_module.Request.parse(dict(raw, **changed)))

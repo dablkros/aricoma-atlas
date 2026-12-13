@@ -15,7 +15,7 @@ class Element {
   close() { this.open = false; }
 }
 
-const ids = ['DomainReview','Domain','DomainStatus','DomainAdd','PortHelp','Cancel','OTP','OTPCode','OTPSubmit','Open','Dialog','Close','Tenant','Connection','Site','Device','Port','Run','Message',
+const ids = ['BrowserGroup','Browser','BrowserSave','DomainReview','Domain','DomainStatus','DomainAdd','PortHelp','Cancel','OTP','OTPCode','OTPSubmit','Open','Dialog','Close','Tenant','Connection','Site','Device','Port','Run','Message',
   'Activity','ActivityTitle','ActivityDetail','Result','ResultTitle','Status','Tunnel','Target','Address','Cleanup','Detail'];
 const elements = {};
 for (const id of ids) elements['vpnTest' + id] = new Element();
@@ -116,6 +116,20 @@ vm.runInContext(app.slice(start, end), context);
   assert.equal(elements.vpnTestCancel.hidden, true);
   assert.equal(elements.vpnTestPort.disabled, true);
   assert.equal(calls.filter(([url]) => url.endsWith('/test')).length, 2);
+  const usualAPI = context.apiRequest;
+  elements.vpnTestBrowser.value = 'ssh';
+  elements.vpnTestBrowser.listeners.change[0]();
+  assert.equal(elements.vpnTestRun.disabled, true);
+  assert.equal(elements.vpnTestBrowserSave.disabled, false);
+  context.apiRequest = async (url, opts) => {
+    assert.equal(url, '/api/v1/vpn/connections/customer-vpn');
+    assert.equal(opts.method, 'PATCH');
+    assert.equal(JSON.stringify(opts.body), '{"checkpoint_browser":"ssh"}');
+  };
+  await elements.vpnTestBrowserSave.listeners.click[0]();
+  assert.equal(options.connections[0].checkpoint_browser, 'ssh');
+  assert.equal(elements.vpnTestRun.disabled, false);
+  context.apiRequest = usualAPI;
   context.denial = {connection_id:'customer-vpn', reason_code:'checkpoint_destination_denied',
     message:'Unapproved sign-in domain: login.example.org', disconnected:true, duration_ms:4300};
   vm.runInContext('renderVPNConnectivityResult(denial)', context);

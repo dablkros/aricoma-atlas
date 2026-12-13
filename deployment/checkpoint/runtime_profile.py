@@ -47,14 +47,18 @@ def load_profile(request):
     domains = json.loads(row['checkpoint_auth_hosts'])
     if not isinstance(domains, list) or len(domains) > 64:
         raise ValueError('invalid_auth_domains')
+    browser = row['checkpoint_browser']
+    if browser not in ('isolated', 'ssh'):
+        raise ValueError('invalid_browser')
     hosts = {request.gateway: gateway_address(request.gateway, row['checkpoint_gateway_ipv4'])}
     for domain in domains:
         name = host(domain)
-        if name not in hosts:
+        if browser == 'isolated' and name not in hosts:
             hosts[name] = addresses(name)
     prefixes = [ipaddress.ip_network(value) for value in json.loads(row['allowed_prefixes_json'])]
     if prefixes and any(not any(ipaddress.ip_address(target) in prefix for prefix in prefixes) for target in request.targets):
         raise ValueError('target_outside_profile')
     return {'gateway': request.gateway, 'port': request.port, 'login': login,
+            'browser': browser, 'destinations': list(dict.fromkeys([request.gateway, *domains])),
             'gateway_address': hosts[request.gateway], 'hosts': hosts,
             'targets': list(request.targets), 'discovery': False}

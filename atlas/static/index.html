@@ -6,8 +6,8 @@
     <meta name="color-scheme" content="light">
     <title>Aricoma Atlas — Operations</title>
     <link rel="stylesheet" href="/static/styles.css?v=20261212-2">
-    <script src="/static/auth-browser.js?v=20261212-4" defer></script>
-    <script src="/static/app.js?v=20261213-1" defer></script>
+    <script src="/static/auth-browser.js?v=20261213-1" defer></script>
+    <script src="/static/app.js?v=20261213-2" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
@@ -418,6 +418,12 @@
             </div></div>
             <div class="inventory-fields">
               <div class="field-group">
+                <label for="vpn-import-browser">Sign-in browser</label>
+                <select id="vpn-import-browser">
+                  <option value="isolated">Isolated browser on Atlas</option>
+                  <option value="ssh">This browser via SSH</option>
+                </select>
+                <small>Local sign-in uses your existing browser session and requires the atlas-vpn SSH profile. The local browser controls its own history and cookies.</small>
                 <label for="vpn-import-provider">Identity provider</label>
                 <select id="vpn-import-provider"><option value="entra">Microsoft Entra ID</option><option value="custom">Custom SAML</option></select>
                 <label for="vpn-import-auth-hosts">Additional authentication domains</label>
@@ -772,6 +778,12 @@
           <div class="field-group"><label for="vpn-test-connection">VPN connection</label><select id="vpn-test-connection" disabled><option value="">Select a customer first</option></select></div>
           <div class="field-group"><label for="vpn-test-site">Assigned Site</label><select id="vpn-test-site" disabled><option value="">Select a VPN first</option></select></div>
           <div class="field-group"><label for="vpn-test-device">Proof device</label><select id="vpn-test-device" disabled><option value="">Select a Site first</option></select></div>
+          <div class="field-group" id="vpn-test-browser-group" hidden>
+            <label for="vpn-test-browser">Sign-in browser</label>
+            <select id="vpn-test-browser"><option value="isolated">Isolated browser on Atlas</option><option value="ssh">This browser via SSH</option></select>
+            <button type="button" class="button button-secondary" id="vpn-test-browser-save" disabled>Save browser for this profile</button>
+            <small>Applies to tests and collection. Local sign-in requires the atlas-vpn SSH profile.</small>
+          </div>
           <div class="field-group"><label for="vpn-test-port">TCP port</label><input id="vpn-test-port" type="number" min="1" max="65535" value="22"><small id="vpn-test-port-help">Use a management port known to answer, for example SSH 22 or HTTPS 443.</small></div>
         </div>
         <div id="vpn-test-activity" class="inventory-activity" role="status" aria-live="polite" hidden>
@@ -949,7 +961,13 @@
     <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
     <dialog id="authentication-browser">
   <h2></h2><output></output>
-  <p>Sign in only after checking the address bar. This isolated browser runs on the Atlas server.</p>
+  <section class="ssh-step" hidden>
+    <p>Start the temporary connection to the Atlas VM. Enter your SSH password only in Terminal. Keep Terminal and Atlas open during sign-in.</p>
+    <a class="button button-primary" href="ssh://atlas-vpn">Open Terminal</a>
+    <p>If Terminal does not open, run <code>ssh atlas-vpn</code> on this computer.</p>
+  </section>
+  <button class="button local-link" type="button" hidden>Open sign-in window</button>
+  <p class="remote-tip">Sign in only after checking the address bar. This isolated browser runs on the Atlas server.</p>
   <button class="button fullscreen">Fullscreen</button>
   <button class="button cancel">Cancel authentication</button>
   <div class="viewport" data-viewport="remote"></div>

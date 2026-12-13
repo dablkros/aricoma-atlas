@@ -84,6 +84,19 @@ def discover_methods(conn, folder, key):
     discovery_error(conn, "discovery_timeout")
 
 
+def ssh_accounts():
+    import pwd
+    path = Path(__file__).with_name("ssh-user")
+    meta = path.stat()
+    if meta.st_uid != 0 or meta.st_mode & 0o022 or not path.is_file() or path.is_symlink():
+        raise ValueError("unsafe_ssh_configuration")
+    uid = pwd.getpwnam(path.read_text().strip()).pw_uid
+    backend = pwd.getpwnam("atlas").pw_uid
+    if uid < 1000 or uid in (backend, 65534):
+        raise ValueError("invalid_ssh_user")
+    return {"ssh_uid": uid, "backend_uid": backend}
+
+
 def lease(conn):
     conn.settimeout(5)
     with conn.makefile("rb", buffering=0) as stream:
@@ -100,12 +113,23 @@ def lease(conn):
         if not discovery:
             raise
         return discovery_error(conn, "dns_failed" if isinstance(exc, socket.gaierror) else "gateway_denied")
+    local = profile.get("browser") == "ssh" and not discovery
+    if local:
+        try:
+            profile.update(ssh_accounts())
+        except (OSError, KeyError, ValueError):
+            conn.sendall(b"ssh_unconfigured\n")
+            return
     targets = list(validated.targets)
     key = secrets.token_hex(16)
     folder = ROOT / key
     folder.mkdir(mode=0o711)
     folder.chmod(0o711)
     try:
+        if local:
+            (folder / "ssh").mkdir(mode=0o711)
+            (folder / "ssh").chmod(0o711)
+            (ROOT / "ssh").symlink_to(folder / "ssh")
         # Worker sees children. Browser and collector cannot access each other.
         for role, uid in (("browser", 12001), ("collector", 12002)):
             path = folder / role
@@ -155,6 +179,12 @@ def lease(conn):
                     # Give the owner a bounded window to read sanitized evidence.
                     select.select([conn], [], [], 3)
                 return
+            if local and state == "initial" and (folder / "filtered").exists():
+                state = "local"
+                deadline = time.monotonic() + 285
+            if state == "local" and (folder / "authenticated").exists():
+                state = "validating"
+                deadline = time.monotonic() + 45
             if state == "initial" and (folder / "filtered").exists():
                 try:
                     launch("browser", key, folder / "browser", network, "12001:12001")
@@ -184,6 +214,8 @@ def lease(conn):
                 deadline = time.monotonic() + 3600
     finally:
         import shutil
+        if local and (ROOT / "ssh").is_symlink():
+            (ROOT / "ssh").unlink()
         try:
             (folder / "stop").touch(exist_ok=False)
         except FileExistsError:
@@ -214,6 +246,8 @@ def main():
             report("reconcile", exc)
             return 1
         import shutil
+        if (ROOT / "ssh").is_symlink():
+            (ROOT / "ssh").unlink()
         for stale in ROOT.iterdir():
             if re.fullmatch("[0-9a-f]{32}", stale.name) and stale.is_dir() and not stale.is_symlink():
                 shutil.rmtree(stale)

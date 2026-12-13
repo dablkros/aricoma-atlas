@@ -234,6 +234,9 @@ const elements = {
   vpnTestSite: document.querySelector("#vpn-test-site"),
   vpnTestDevice: document.querySelector("#vpn-test-device"),
   vpnTestPort: document.querySelector("#vpn-test-port"),
+  vpnTestBrowserGroup: document.querySelector("#vpn-test-browser-group"),
+  vpnTestBrowser: document.querySelector("#vpn-test-browser"),
+  vpnTestBrowserSave: document.querySelector("#vpn-test-browser-save"),
   vpnTestPortHelp: document.querySelector("#vpn-test-port-help"),
   vpnTestCancel: document.querySelector("#vpn-test-cancel"),
   vpnTestRun: document.querySelector("#vpn-test-run"),
@@ -3146,6 +3149,7 @@ const vpnImport = {
   port: document.querySelector('#vpn-import-port'),
   login: document.querySelector('#vpn-import-login'),
   saml: document.querySelector('#vpn-import-saml'),
+  browser: document.querySelector('#vpn-import-browser'),
   provider: document.querySelector('#vpn-import-provider'),
   authHosts: document.querySelector('#vpn-import-auth-hosts'),
   method: document.querySelector('#vpn-import-method'),
@@ -3398,6 +3402,7 @@ function vpnImportPayload() {
     // Persist the selected method and domain policy with the customer profile.
     return {
       checkpoint_gateway_ipv4: vpnImport.ipv4.value.trim() || null,
+      checkpoint_browser: vpnImport.browser.value,
       checkpoint_login: vpnImport.method.value || null,
       checkpoint_auth_hosts: [...new Set([...(vpnImport.provider.value === 'entra' ? ['login.microsoftonline.com', 'aadcdn.msauth.net', 'aadcdn.msftauth.net'] : []), ...vpnImport.authHosts.value.toLowerCase().split(/[\s,]+/).filter(Boolean)])],
       ...connection, driver: 'checkpoint-snx', vendor: 'checkpoint', protocol: 'ipsec',
@@ -3472,6 +3477,7 @@ async function planVPNImport() {
       body.gateway_host + ':' + body.gateway_port,
       body.checkpoint_gateway_ipv4 ? 'Manual IPv4 ' + body.checkpoint_gateway_ipv4 : 'Automatic DNS',
       (vpnImport.provider.value === 'entra' ? 'Entra ID' : 'Custom SAML') + ' · ' + body.checkpoint_login,
+      body.checkpoint_browser === 'ssh' ? 'This browser via SSH' : 'Isolated Atlas browser',
       'Allowed domains · ' + [...new Set([body.gateway_host, ...body.checkpoint_auth_hosts])].join(', '),
     ].join(' · ');
     vpnImport.review.hidden = false;
@@ -3605,6 +3611,7 @@ async function vpnImportFormatChanged() {
   }
   vpnImport.port.removeAttribute('aria-invalid');
   vpnImport.port.value = '443';
+  vpnImport.browser.value = 'isolated';
   vpnImport.provider.value = 'entra';
   vpnImport.authHosts.value = '';
   vpnImport.mfa.value = 'none';
@@ -3627,7 +3634,7 @@ async function vpnImportFormatChanged() {
     vpnImportMessage('Could not check Check Point availability.', true);
   } finally { setVPNImportBusy(); }
 }
-for (const field of [vpnImport.provider, vpnImport.authHosts]) {
+for (const field of [vpnImport.browser, vpnImport.provider, vpnImport.authHosts]) {
   const changed = () => {
     field.removeAttribute('aria-invalid');
     resetVPNImportPlan();
@@ -3871,9 +3878,42 @@ function checkpointTestSelected() {
     item.connection_id === elements.vpnTestConnection.value && item.auth_method === "interactive_saml");
 }
 
+function selectedVPNProfile() {
+  return state.vpnTestOptions?.connections?.find(item => item.connection_id === elements.vpnTestConnection.value);
+}
+
+elements.vpnTestBrowser.addEventListener("change", () => {
+  resetVPNTestResult();
+  updateVPNTestRun();
+});
+elements.vpnTestBrowserSave.addEventListener("click", async () => {
+  const profile = selectedVPNProfile();
+  if (!checkpointTestSelected() || state.vpnTestBusy || elements.vpnTestBrowserSave.disabled) return;
+  const mode = elements.vpnTestBrowser.value;
+  state.vpnTestBusy = true;
+  updateVPNTestRun();
+  const inputs = [elements.vpnTestBrowser, elements.vpnTestConnection, elements.vpnTestTenant];
+  for (const field of inputs) field.disabled = true;
+  try {
+    await apiRequest('/api/v1/vpn/connections/' + encodeURIComponent(profile.connection_id),
+      {method:'PATCH', headers:operatorHeaders(), body:{checkpoint_browser:mode}});
+    profile.checkpoint_browser = mode;
+    elements.vpnTestMessage.textContent = "Sign-in browser saved for tests and collection.";
+  } catch (error) {
+    elements.vpnTestMessage.textContent = error.safeMessage || "Could not save the sign-in browser.";
+  } finally {
+    for (const field of inputs) field.disabled = false;
+    state.vpnTestBusy = false;
+    updateVPNTestRun();
+  }
+});
+
 function updateVPNTestRun() {
+  const changed = checkpointTestSelected() &&
+    (selectedVPNProfile()?.checkpoint_browser || "isolated") !== elements.vpnTestBrowser.value;
+  elements.vpnTestBrowserSave.disabled = !changed || state.vpnTestBusy;
   const port = Number(elements.vpnTestPort.value);
-  elements.vpnTestRun.disabled = state.vpnTestBusy
+  elements.vpnTestRun.disabled = state.vpnTestBusy || changed
     || (checkpointTestSelected() && (port !== 22 || !state.authenticated || location.protocol !== "https:"))
     || !elements.vpnTestConnection.value
     || !elements.vpnTestDevice.value
@@ -3893,6 +3933,8 @@ function renderVPNTestConnections() {
 function renderVPNTestSites() {
   const connectionId = elements.vpnTestConnection.value;
   const checkpoint = checkpointTestSelected();
+  elements.vpnTestBrowserGroup.hidden = !checkpoint;
+  elements.vpnTestBrowser.value = selectedVPNProfile()?.checkpoint_browser || "isolated";
   if (checkpoint) elements.vpnTestPort.value = "22";
   elements.vpnTestPort.disabled = Boolean(checkpoint);
   elements.vpnTestPortHelp.textContent = checkpoint
@@ -3976,6 +4018,10 @@ async function loadVPNTestOptions() {
 function checkpointTestProgress(phase, cancel) {
   const titles = {
     CONNECTING: "Preparing isolated Check Point VPN",
+    SSH_REQUIRED: "Open the Atlas SSH profile in Terminal",
+    SSH_WAITING: "SSH connected. Preparing sign-in",
+    SSH_LINK: "Opening the identity provider",
+    SSH_AUTHENTICATING: "Finish sign-in and MFA in your browser",
     AUTH_REQUIRED: "Waiting for Microsoft Entra ID",
     AUTHENTICATING: "Complete sign-in and approve MFA",
     VALIDATING_TUNNEL: "Checking IPsec, Office Mode and the device route",
@@ -4009,7 +4055,7 @@ async function runVPNTest() {
   const usesMfa = mfaMode !== "none";
   const checkpoint = checkpointTestSelected();
   const inputs = [elements.vpnTestTenant, elements.vpnTestConnection, elements.vpnTestSite,
-                  elements.vpnTestDevice, elements.vpnTestPort];
+                  elements.vpnTestDevice, elements.vpnTestPort, elements.vpnTestBrowser];
   const disabled = inputs.map(input => input.disabled);
   for (const input of inputs) input.disabled = true;
   elements.vpnTestActivityTitle.textContent = usesMfa
@@ -4026,7 +4072,9 @@ async function runVPNTest() {
       : "Wait for the gateway to send the authentication code. Atlas will then display the code field.")
     : "The worker is connecting and will disconnect automatically after the check.";
   if (checkpoint) {
-    elements.vpnTestMessage.textContent = "Check Point uses the isolated browser for sign-in and manual MFA.";
+    elements.vpnTestMessage.textContent = elements.vpnTestBrowser.value === "ssh"
+      ? "Start SSH in the sign-in window, then complete sign-in in this browser."
+      : "Check Point uses the isolated browser for sign-in and manual MFA.";
     elements.vpnTestActivityTitle.textContent = "Checking the Site assignment";
     elements.vpnTestActivityDetail.textContent = "Validating the device and management VRF in NetBox.";
   }

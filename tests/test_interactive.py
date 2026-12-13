@@ -84,6 +84,42 @@ class BrowserTests(unittest.TestCase):
                 self.assertIn(reason, auth._TEST_FAILURES)
                 path.unlink()
 
+    def test_local_link_is_bound_to_session_origin_and_single_use(self):
+        import socket
+        import time
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as server:
+            self.grant.folder = Path(directory)
+            self.grant.connection.checkpoint_browser = "ssh"
+            self.grant.connection.gateway_host = "vpn.example.org"
+            self.grant.connection.checkpoint_auth_hosts = ["login.example.org"]
+            (self.grant.folder / "deadline").write_text(str(int(time.time()) + 100))
+            server.bind(str(self.grant.folder / "local-url"))
+            server.listen(1)
+            url = "https://login.example.org/start"
+            self.client.cookies.set("atlas_csrf", "csrf")
+            self.client.headers.update({"Origin": self.origin, "X-CSRF-Token": "csrf"})
+            path = self.path + "/local"
+            self.assertEqual(self.client.get(self.path).json()["state"], "SSH_LINK")
+            self.denied(self.origin)
+            for headers in ({"Origin": "https://other.example.org"}, {"X-CSRF-Token": "other"}):
+                self.assertEqual(self.client.post(path, headers=headers).status_code, 403)
+            self.client.cookies.set("atlas_admin_session", "two")
+            self.assertEqual(self.client.post(path).status_code, 403)
+            self.client.cookies.set("atlas_admin_session", "one")
+            import threading
+            def deliver():
+                with server.accept()[0] as peer:
+                    peer.sendall(url.encode() + b"\n")
+            server.settimeout(4)
+            delivery = threading.Thread(target=deliver, daemon=True)
+            delivery.start()
+            response = self.client.post(path)
+            delivery.join(4)
+            self.assertEqual(response.json(), {"url": url})
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertEqual(self.client.post(path).status_code, 409)
+            self.assertNotIn(url, self.client.get(self.path).text)
+
     def test_owner(self):
         self.assertEqual(self.client.get(self.path).json()["customer"], "tenant")
         self.client.cookies.set("atlas_admin_session", "two")
@@ -254,6 +290,11 @@ class InteractiveConnectivityTests(unittest.TestCase):
         import time
         from unittest.mock import Mock
 
+        local = outcome == "ssh"
+        if local:
+            changed = self.client.patch("/v1/vpn/connections/example", json={"checkpoint_browser": "ssh"})
+            self.assertEqual(changed.status_code, 200, changed.text)
+            self.assertEqual(changed.json()["checkpoint_browser"], "ssh")
         lease = runpy.run_path("deployment/checkpoint/broker.py")["lease"]
         policy = self.root / "policy.json"
         policy.write_text(json.dumps({"enabled": True, "profiles": {"example": {
@@ -271,6 +312,10 @@ class InteractiveConnectivityTests(unittest.TestCase):
             roles.append(role)
             if role == "worker":
                 folders.append(folder)
+                if local:
+                    self.assertEqual((self.root / "ssh").resolve(), (folder / "ssh").resolve())
+                    with socket.socket(socket.AF_UNIX) as control_socket:
+                        control_socket.bind(str(folder / "ssh/control"))
                 self.assertEqual(json.loads((folder / "policy").read_text())["targets"], ["192.168.1.10"])
                 (folder / "filtered").touch()
             elif role == "browser":
@@ -292,7 +337,9 @@ class InteractiveConnectivityTests(unittest.TestCase):
         if outcome == "cleanup":
             cleanup.side_effect = RuntimeError("simulated cleanup failure")
         lease.__globals__.update(ROOT=self.root, POLICY_FILE=policy, launch=launch,
-                                 load_profile=lambda request: dict(gateway=request.gateway, hosts={}, targets=list(request.targets)),
+                                 ssh_accounts=lambda: {"ssh_uid": 1000, "backend_uid": 1001},
+                                 load_profile=lambda request: dict(gateway=request.gateway, hosts={},
+                                     browser="ssh" if local else "isolated", targets=list(request.targets)),
                                  runtime=lambda: Mock(),
                                  os=SimpleNamespace(chown=Mock()), docker=Mock(), cleanup=cleanup)
         thread = threading.Thread(target=broker, daemon=True)
@@ -312,7 +359,7 @@ class InteractiveConnectivityTests(unittest.TestCase):
                 time.sleep(.05)
             self.fail((phase, status, errors))
 
-        wait_for("AUTH_REQUIRED")
+        wait_for("SSH_REQUIRED" if local else "AUTH_REQUIRED")
         self.assertEqual(self.client.post(self.start, json=self.body).status_code, 409)
         self.client.cookies.set("atlas_admin_session", "two")
         self.assertEqual(self.client.get(path).status_code, 403)
@@ -372,10 +419,11 @@ class InteractiveConnectivityTests(unittest.TestCase):
         result = wait_for("FINISHED")["result"]
         thread.join(2)
         self.assertFalse(thread.is_alive())
-        self.assertEqual(roles, ["worker", "browser"])
+        self.assertEqual(roles, ["worker"] if local else ["worker", "browser"])
+        self.assertFalse((self.root / "ssh").is_symlink())
         self.assertEqual(folder.exists(), outcome == "cleanup")
         self.assertEqual(result["disconnected"], outcome != "cleanup")
-        self.assertEqual(result["status"], "passed" if outcome == "passed" else "failed")
+        self.assertEqual(result["status"], "passed" if outcome in ("passed", "ssh") else "failed")
         self.assertEqual(len(errors), int(outcome == "cleanup"))
         cleanup.assert_called_once()
         self.static_worker.test.assert_not_called()
@@ -387,6 +435,10 @@ class InteractiveConnectivityTests(unittest.TestCase):
         self.assertTrue(result["target_reachable"])
         self.assertEqual(result["target_ip"], "192.168.1.10")
         self.assertEqual(result["assigned_address"], "192.0.2.15")
+
+    def test_ssh_lease_skips_chromium_and_revokes_socket_alias(self):
+        result = self.exercise("ssh")
+        self.assertTrue(result["disconnected"])
 
     def test_domain_reaches_test_result_after_cleanup(self):
         result = self.exercise("domain")
