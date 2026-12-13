@@ -1,0 +1,63 @@
+--- a/crates/snxcore/src/platform/linux/net.rs
++++ b/crates/snxcore/src/platform/linux/net.rs
+@@ -31,6 +31,7 @@
+
+         for &delay_ms in POST_SET_DELAYS_MS {
+-            debug!("Setting sysctl {name} = {value}");
+-            ctl.set_value_string(value)?;
++            // Atlas 2026-12-13: the worker inherits these values at link creation.
++            // Verify convergence without opening a read-only sysctl for writing.
++            debug!("Verifying sysctl {name} = {value}");
+
+             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+@@ -40,4 +41,5 @@
+             }
+         }
++        std::fs::write("/lease/sysctl_mismatch", b"")?;
+         anyhow::bail!(i18n::tr!(
+             "error-sysctl-not-converged",
+--- a/apps/snx-rs/src/main.rs
++++ b/apps/snx-rs/src/main.rs
+@@ -314,4 +314,6 @@
+                 println!("{}", challenge.prompt);
+                 let otp = OtpListener::new().await?.acquire_otp().await?;
++                // Atlas 2026-12-13: empty per-lease progress markers only.
++                std::fs::write("/lease/otp_received", b"")?;
+                 session = tunnel_connector
+                     .challenge_code(session, &params.user_name, &otp)
+@@ -331,7 +333,9 @@
+     }
+
++    std::fs::write("/lease/session_ready", b"")?;
+     let mut tunnel = tunnel_connector
+         .create_tunnel(session.clone(), command_sender.clone())
+         .await?;
++    std::fs::write("/lease/tunnel_created", b"")?;
+
+     if let Err(e) = Platform::get()
+--- a/crates/snxcore/src/tunnel/ipsec/ikev1.rs
++++ b/crates/snxcore/src/tunnel/ipsec/ikev1.rs
+@@ -300,4 +300,6 @@
+             Some(1) => {
+                 debug!("IPsec authentication succeeded");
++                // Atlas 2026-12-13: record the gateway status, never the challenge.
++                std::fs::write("/lease/ike_accepted", b"")?;
+                 self.service
+                     .send_ack_response(id_reply.identifier, self.last_message_id)
+@@ -320,4 +322,5 @@
+             }
+             Some(status) => {
++                std::fs::write("/lease/ike_rejected", b"")?;
+                 warn!("IPsec authentication failed, status: {}", status);
+                 Err(anyhow!(tr!("error-auth-failed")))
+--- a/crates/snxcore/src/platform/linux/xfrm.rs
++++ b/crates/snxcore/src/platform/linux/xfrm.rs
+@@ -319,5 +319,8 @@
+         debug!("Target IP: {}", self.dest_ip);
+
++        // Atlas 2026-12-13: distinguish link setup from policy installation.
++        std::fs::write("/lease/xfrm_start", b"")?;
+         self.new_xfrm_link()?.add().await?;
++        std::fs::write("/lease/xfrm_link", b"")?;
+         self.setup_xfrm_state_and_policies().await?;
+

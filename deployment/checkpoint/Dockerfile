@@ -1,15 +1,21 @@
+# Compile for the Docker target architecture using the upstream lockfile.
+FROM rust:1-slim-bookworm AS snx-build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates git build-essential pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+ADD --checksum=sha256:b8f9225da6cc2f7d61abcd33189b01f5431ff66b5b787e3357a681899078efd4 https://codeload.github.com/ancwrd1/snx-rs/tar.gz/refs/tags/v6.7.2 /source/snx-rs-6.7.2.tar.gz
+COPY deployment/checkpoint/snx-6.7.2.patch /source/
+RUN tar -xzf /source/snx-rs-6.7.2.tar.gz --strip-components=1 && \
+    git apply /source/snx-6.7.2.patch && cp COPYING /source/ && \
+    cargo build --locked --release --jobs 2 -p snx-rs --features snxcore/vendored-sqlite && \
+    strip target/release/snx-rs
+
 FROM python:3.13.16-slim-bookworm AS worker
-ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils socat iproute2 nftables libssl3 libstdc++6 libdbus-1-3 && rm -rf /var/lib/apt/lists/*
-RUN set -eu; case "$TARGETARCH" in \
- amd64) arch=x86_64; digest=bbfa3e0295a25215e27778013858fab97c9f3542fe6e6a6e7b2b2009b8ba2c50;; \
- arm64) arch=arm64; digest=12e4d1cbfe4e6931afadaa1cb032101722746a563a2798645344bcd6ca119787;; \
- *) exit 1;; esac; name=snx-rs-v6.7.2-linux-$arch; \
- curl -fsSL "https://github.com/ancwrd1/snx-rs/releases/download/v6.7.2/$name.tar.xz" -o /tmp/client; \
- echo "$digest  /tmp/client" | sha256sum -c -; \
- tar xJf /tmp/client -C /usr/local/bin --strip-components=1 "$name/snx-rs"; rm /tmp/client; \
- snx-rs --version | grep -F '6.7.2'; snx-rs --help >/tmp/help; \
- for opt in '-m, --mode' '-o, --login-type' '-s, --server-name' --client-logging-data --no-dns --log-level --tunnel-type; do grep -F -- "$opt" /tmp/help; done
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates socat iproute2 nftables libssl3 libstdc++6 libdbus-1-3 && rm -rf /var/lib/apt/lists/*
+COPY --from=snx-build /src/target/release/snx-rs /usr/local/bin/snx-rs
+COPY --from=snx-build /source/ /usr/share/doc/snx-rs/
+RUN set -eu; snx-rs --version | grep -F '6.7.2'; snx-rs --help >/tmp/help; \
+ for opt in '-m, --mode' '-o, --login-type' '-s, --server-name' --client-logging-data --no-dns --log-level --tunnel-type --transport-type; do grep -F -- "$opt" /tmp/help; done
 COPY deployment/vpn/snx-linux.json /etc/atlas/snx-linux.json
 COPY atlas/vpn/checkpoint.py deployment/checkpoint/worker.py deployment/checkpoint/local_browser.py /app/
 HEALTHCHECK --interval=5s CMD test -e /lease/filtered

@@ -96,7 +96,17 @@ class RuntimeManagerTests(unittest.TestCase):
                     self.assertIn(0x70000000, [arg.get('valueTwo') for arg in clones])
                 else:
                     self.assertEqual(len(security), 1)
-                if role != 'worker':
+                if role == 'worker':
+                    self.assertTrue(options['read_only'])
+                    self.assertEqual(options['cap_add'], ['NET_ADMIN'])
+                    self.assertEqual(options['sysctls'], {
+                        'net.ipv4.ip_forward': '0',
+                        'net.ipv4.conf.default.rp_filter': '2',
+                        'net.ipv4.conf.default.promote_secondaries': '1',
+                        'net.ipv4.conf.default.disable_policy': '0',
+                    })
+                else:
+                    self.assertNotIn('sysctls', options)
                     self.assertNotIn('cap_add', options)
                     self.assertEqual(options['network_mode'], 'container:' + worker.id)
                     self.assertNotIn('docker.sock', str(options))

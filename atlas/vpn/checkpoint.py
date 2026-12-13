@@ -60,7 +60,7 @@ class Profile:
         if login is not None:
             if not isinstance(login, str) or not re.fullmatch(LOGIN, login):
                 raise CheckpointError("invalid_login")
-            args.extend(["-o", login, "--tunnel-type", "ipsec"])
+            args.extend(["-o", login, "--tunnel-type", "ipsec", "--transport-type", "kernel"])
         return args
 
     def validate_destination(self, url):

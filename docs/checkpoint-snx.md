@@ -265,8 +265,22 @@ kernel with nftables, XFRM_USER, XFRM_INTERFACE and ESP support are required.
 Keep the existing Atlas requirement for Docker Engine 28 or newer for loopback
 port isolation. snx-rs is installed only in the worker image.
 
-The image file uses Python 3.13.16 slim Bookworm, checksum-pinned snx-rs 6.7.2
-artifacts for AMD64 and ARM64, Chromium, Xvfb, x11vnc, socat and xdotool.
+The worker builds [snx-rs 6.7.2](https://github.com/ancwrd1/snx-rs/tree/v6.7.2)
+from a SHA-256 pinned archive with Cargo.lock and deployment/checkpoint/snx-6.7.2.patch.
+The first build needs access to GitHub and crates.io and takes longer than an
+image refresh. The source archive, patch and license are in /usr/share/doc/snx-rs/.
+The images use Python 3.13.16 slim Bookworm, Chromium, Xvfb, x11vnc, socat and xdotool.
+
+The worker uses kernel IPsec. Docker sets IPv4 defaults in its network namespace.
+The client verifies rp_filter=2, promote_secondaries=1, forwarding=0 and
+disable_policy=0 on the new XFRM interface. A mismatch stops setup while
+/proc/sys stays read-only. Rebuild the worker and update the Runtime Manager
+together. No host sysctl changes are required.
+
+An SSH callback connection alone does not confirm OTP receipt. Empty files in
+/lease mark OTP receipt, IKEv1 status, session creation and XFRM setup without
+storing the code or login URL. A successful test still requires IPsec states,
+policies, routing and the selected TCP probe.
 The collector derives from the existing Atlas backend image. noVNC 1.6.0 is
 served locally by the existing SPA. Debian package versions follow the configured
 Bookworm repositories and are not fully reproducible snapshots.

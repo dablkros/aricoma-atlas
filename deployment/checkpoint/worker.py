@@ -126,6 +126,24 @@ async def prepare_sign_in(child, profile, local=None):
         raise
 
 
+def authentication_failure(folder, local):
+    # A connection to the SSH socket alone says nothing about OTP or IKE success.
+    for marker, reason in (
+        ("sysctl_mismatch", "xfrm_sysctl_failed"),
+        ("xfrm_link", "xfrm_policy_failed"),
+        ("xfrm_start", "xfrm_link_failed"),
+        ("session_ready", "ipsec_setup_failed"),
+        ("ike_rejected", "ike_denied"),
+        ("ike_accepted", "office_mode_failed"),
+        ("otp_received", "ike_exchange_failed"),
+    ):
+        if (folder / marker).is_file():
+            return reason
+    if local:
+        return "ssh_after_callback" if (folder / "callback_connected").exists() else "ssh_no_callback"
+    return None
+
+
 async def authenticate(child, profile, local):
     handoff = await prepare_sign_in(child, profile, local)
     try:
@@ -136,13 +154,13 @@ async def authenticate(child, profile, local):
                     raise handoff.exception()
                 if not local and (root / "browser/crash").exists():
                     raise ValueError()
-                if Path("/sys/class/net/snx-xfrm").exists():
+                if (root / "tunnel_created").is_file() and Path("/sys/class/net/snx-xfrm").exists():
                     return
                 await asyncio.sleep(.2)
         raise ValueError()
     except (ValueError, TimeoutError):
-        if local:
-            marker = "ssh_after_callback" if (root / "callback_connected").exists() else "ssh_no_callback"
+        marker = authentication_failure(root, local)
+        if marker:
             (root / marker).touch()
         raise
     finally:

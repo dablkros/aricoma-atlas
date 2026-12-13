@@ -263,6 +263,13 @@ def session(connection, targets):
 
 
 _STARTUP_FAILURES = {
+    "xfrm_sysctl_failed": "checkpoint_xfrm_sysctl_failed",
+    "xfrm_link_failed": "checkpoint_xfrm_link_failed",
+    "xfrm_policy_failed": "checkpoint_xfrm_policy_failed",
+    "ipsec_setup_failed": "checkpoint_ipsec_setup_failed",
+    "ike_denied": "checkpoint_ike_denied",
+    "office_mode_failed": "checkpoint_office_mode_failed",
+    "ike_exchange_failed": "checkpoint_ike_exchange_failed",
     "ssh_timeout": "checkpoint_ssh_timeout",
     "ssh_lost": "checkpoint_ssh_lost",
     "ssh_no_callback": "checkpoint_ssh_no_callback",
@@ -290,9 +297,16 @@ _STARTUP_FAILURES = {
 }
 
 _TEST_FAILURES = {
+    "checkpoint_xfrm_sysctl_failed": ("tunnel", "The XFRM interface did not inherit the required worker sysctls. Check the installed Runtime Manager."),
+    "checkpoint_xfrm_link_failed": ("tunnel", "The IPsec session was negotiated but the worker could not configure the XFRM link."),
+    "checkpoint_xfrm_policy_failed": ("tunnel", "The XFRM link was configured but installing IPsec states or policies failed."),
+    "checkpoint_ipsec_setup_failed": ("tunnel", "The VPN session reached tunnel setup but failed before XFRM link creation."),
+    "checkpoint_ike_denied": ("ike", "The gateway explicitly rejected IPsec authentication."),
+    "checkpoint_office_mode_failed": ("ike", "The gateway accepted IKE authentication but Office Mode or the subsequent IPsec exchange failed."),
+    "checkpoint_ike_exchange_failed": ("ike", "The VPN client received the browser code but did not complete the IPsec exchange."),
     "checkpoint_ssh_unconfigured": ("validation", "Run the Atlas updater with ATLAS_CHECKPOINT_SSH_USER set to the approved VM login."),
     "checkpoint_ssh_no_callback": ("ike", "No browser callback reached the SSH tunnel. Check local network access in the browser and SSH forwarding."),
-    "checkpoint_ssh_after_callback": ("ike", "The callback connection reached the worker, but the VPN client stopped before the tunnel was ready."),
+    "checkpoint_ssh_after_callback": ("ike", "The SSH socket accepted a connection, but the VPN client did not confirm receipt of a browser code."),
     "checkpoint_ssh_timeout": ("worker", "The SSH tunnel was not started in time. Open the Atlas SSH profile in Terminal."),
     "checkpoint_ssh_lost": ("worker", "The SSH session ended before the VPN was ready. Keep Terminal open during sign-in."),
     "checkpoint_challenge_missing": ("ike", "snx-rs returned no SAML sign-in URL. Check the selected login method and IPsec gateway."),

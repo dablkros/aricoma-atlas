@@ -19,6 +19,7 @@ class Adapter(unittest.IsolatedAsyncioTestCase):
             self.profile.command("vpn_test --ignore-server-cert")
         args = self.profile.command("vpn_test")
         self.assertIn("ipsec", args)
+        self.assertEqual(args[args.index("--transport-type") + 1], "kernel")
         self.assertIn(snx.METADATA, args)
         self.assertNotIn("--ignore-server-cert", args)
 

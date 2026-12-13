@@ -92,7 +92,13 @@ class Runtime:
         )
         kwargs['labels'].update({'atlas.job_id': str(policy.get('job', 'discovery')), 'atlas.tenant_id': str(policy.get('tenant', ''))})
         if role == 'worker':
-            kwargs.update(cap_add=['NET_ADMIN'], sysctls={'net.ipv4.ip_forward': '0'}, extra_hosts={policy['gateway']: policy['gateway_address']})
+            # New XFRM links inherit these per-namespace defaults. /proc/sys stays read-only.
+            kwargs.update(cap_add=['NET_ADMIN'], sysctls={
+                'net.ipv4.ip_forward': '0',
+                'net.ipv4.conf.default.rp_filter': '2',
+                'net.ipv4.conf.default.promote_secondaries': '1',
+                'net.ipv4.conf.default.disable_policy': '0',
+            }, extra_hosts={policy['gateway']: policy['gateway_address']})
             kwargs['tmpfs']['/run'] = 'rw,nosuid,nodev,size=16m'
         if role == 'browser':
             # Docker SDK expects the JSON content here, not a CLI file path.

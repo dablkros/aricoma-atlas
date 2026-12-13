@@ -462,6 +462,35 @@ class InteractiveConnectivityTests(unittest.TestCase):
 
 
 class WorkerProbeTests(unittest.IsolatedAsyncioTestCase):
+    def test_worker_progress_precedes_ssh_connection(self):
+        import runpy
+        import sys
+        from atlas.vpn import checkpoint
+        with patch.dict(sys.modules, checkpoint=checkpoint):
+            failure = runpy.run_path("deployment/checkpoint/worker.py")["authentication_failure"]
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self.assertIsNone(failure(folder, False))
+            self.assertEqual(failure(folder, True), "ssh_no_callback")
+            (folder / "callback_connected").touch()
+            self.assertEqual(failure(folder, True), "ssh_after_callback")
+            for marker, reason in [
+                ("otp_received", "ike_exchange_failed"),
+                ("ike_rejected", "ike_denied"),
+                ("ike_accepted", "office_mode_failed"),
+                ("session_ready", "ipsec_setup_failed"),
+                ("xfrm_start", "xfrm_link_failed"),
+                ("xfrm_link", "xfrm_policy_failed"),
+                ("sysctl_mismatch", "xfrm_sysctl_failed"),
+            ]:
+                (folder / marker).touch()
+                for local in (True, False):
+                    self.assertEqual(failure(folder, local), reason)
+                self.assertIn(auth._STARTUP_FAILURES[reason], auth._TEST_FAILURES)
+                if marker == "ike_rejected":
+                    (folder / marker).unlink()
+
+
     async def test_sign_in_failure_markers_do_not_contain_urls(self):
         import runpy
         import sys

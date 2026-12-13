@@ -13,6 +13,7 @@
 !deployment/backend/Dockerfile
 !deployment/checkpoint/
 !deployment/checkpoint/*.py
+!deployment/checkpoint/snx-6.7.2.patch
 !deployment/vpn/
 !deployment/vpn/snx-linux.json
 
