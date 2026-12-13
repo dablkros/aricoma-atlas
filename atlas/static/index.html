@@ -7,7 +7,9 @@
     <title>Aricoma Atlas — Operations</title>
     <link rel="stylesheet" href="/static/styles.css?v=20261212-2">
     <script src="/static/auth-browser.js?v=20261213-1" defer></script>
-    <script src="/static/app.js?v=20261213-2" defer></script>
+    <link rel="stylesheet" href="/static/workstations.css">
+    <script src="/static/workstations.js" defer></script>
+    <script src="/static/app.js?v=20261213-3" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
@@ -25,6 +27,7 @@
       <div class="topbar-meta">
         <span class="environment-label">Operations console</span>
         <span id="admin-session-identity" class="environment-label" hidden></span>
+        <button type="button" class="button button-secondary button-compact" id="ws-settings" hidden>Settings · Workstations</button>
         <button id="admin-session-button" class="button button-secondary button-compact" type="button">Sign in</button>
         <span id="connection-state" class="connection-state" role="status">
           <span class="status-dot status-unknown" aria-hidden="true"></span>
@@ -346,6 +349,57 @@
       </section>
     </main>
 
+    <dialog id="ws-dialog" class="inventory-dialog" aria-labelledby="ws-title">
+      <div class="dialog-shell">
+        <header class="dialog-heading">
+          <div><p class="section-kicker">Settings</p><h2 id="ws-title">Workstations</h2>
+            <p>Use your Mac’s browser for interactive VPN sign-in across customer profiles.</p></div>
+          <button type="button" class="dialog-close" id="ws-close" aria-label="Close settings">×</button>
+        </header>
+        <p id="ws-message" role="status" hidden></p>
+        <section id="ws-summary" hidden>
+          <div class="ws-tile">
+            <div class="field-label-row"><strong id="ws-name"></strong><span id="ws-status" class="status-pill"></span></div>
+            <p id="ws-operator"></p>
+            <p id="ws-endpoint"></p><p id="ws-seen"></p>
+          </div>
+          <div class="ws-actions">
+            <button type="button" class="button button-secondary" id="ws-test">Test connection</button>
+            <button type="button" class="button button-secondary" id="ws-revoke">Revoke workstation</button>
+            <button type="button" class="button button-primary" id="ws-new">Pair new workstation</button>
+          </div>
+        </section>
+        <form id="ws-form" hidden>
+          <label>Workstation name<input id="ws-label" required maxlength="64" placeholder="Martin’s MacBook"></label>
+          <div class="ws-fields">
+            <label>Atlas SSH hostname<input id="ws-host" required maxlength="253" placeholder="atlas.example.org" autocapitalize="off"></label>
+            <label>SSH port<input type="number" id="ws-port" min="1" max="65535" required></label>
+          </div>
+          <p>Use the canonical DNS name of the Atlas VM. Changing the endpoint requires running the installer again on the same Mac.</p>
+          <div class="ws-actions"><button type="button" class="button button-secondary" id="ws-back">Back</button>
+            <button class="button button-primary">Generate pairing code</button></div>
+        </form>
+        <section id="ws-install" hidden>
+          <div class="ws-tile"><div class="field-label-row"><strong>One-time code</strong>
+            <button class="button button-secondary button-compact" type="button" id="ws-copy">Copy code</button></div>
+            <code id="ws-code"></code><p id="ws-expiry"></p></div>
+          <ol>
+            <li><a href="/api/workstations/installer" download>Download macOS installer</a> and extract the ZIP.</li>
+            <li>In Terminal, open the extracted folder and run <code>python3 -IB setup.py</code>. Verify the server fingerprint with the VM administrator.</li>
+            <li>Paste the one-time code in Terminal. Approve the Mac in this browser, then return to Terminal to finish.</li>
+          </ol>
+          <p>Atlas SSH host key</p><code id="ws-hostkey"></code>
+          <p>The installer creates a dedicated local key without a passphrase and installs a background LaunchAgent. Keep your Mac protected.</p>
+          <div class="ws-actions"><button id="ws-restart" type="button" class="button button-secondary">Start again</button></div>
+        </section>
+        <section id="ws-review" hidden>
+          <div class="ws-tile"><strong id="ws-review-name"></strong><p id="ws-review-host"></p>
+            <p>Mac public key</p><code id="ws-fingerprint"></code></div>
+          <p>Approve only if this fingerprint matches the one printed on your Mac. Pairing enables automatic SSH sign-in for this operator. All operators on this host will need a paired workstation for local sign-in.</p>
+          <div class="ws-actions"><button id="ws-approve" type="button" class="button button-primary">Approve workstation</button></div>
+        </section>
+      </div>
+    </dialog>
     <dialog id="vpn-import-dialog" class="inventory-dialog vpn-import-dialog" aria-labelledby="vpn-import-title">
       <div class="dialog-shell">
         <header class="dialog-heading"><div>

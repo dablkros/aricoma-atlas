@@ -1,0 +1,12 @@
+#ws-dialog {width:min(620px, calc(100% - 2rem)); overflow-wrap:anywhere}
+#ws-dialog p, #ws-dialog li {color:var(--ink-soft); font-size:.88rem; line-height:1.55; margin:.6rem 0}
+#ws-dialog code {display:inline-block; max-width:100%; font-size:.87rem; user-select:all; color:var(--navy)}
+#ws-dialog #ws-code {margin-top:.7rem; font-size:1rem; letter-spacing:.03em}
+#ws-dialog #ws-message {padding:.8rem; border-radius:10px; background:var(--blue-soft)}
+#ws-dialog #ws-message.error, #ws-dialog #ws-revoke {color:var(--danger); background:var(--danger-soft)}
+#ws-dialog label {display:grid; gap:.4rem; margin:.7rem 0; font-size:.82rem; font-weight:700; min-width:0}
+#ws-dialog input {padding:.7rem; font:inherit; border:1px solid var(--line-strong); border-radius:8px; width:100%; color:var(--ink)}
+.ws-fields {display:grid; grid-template-columns:minmax(0,1fr) 7rem; gap:.8rem}
+.ws-tile {background:var(--surface-muted); border:1px solid var(--line); padding:1rem; border-radius:12px}
+.ws-actions {display:flex; flex-wrap:wrap; justify-content:flex-end; gap:.6rem; margin-top:1.25rem}
+.ws-actions .button {font-size:.82rem; padding:.7rem .85rem}

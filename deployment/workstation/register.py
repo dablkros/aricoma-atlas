@@ -20,8 +20,8 @@ def write(path, data):
     os.replace(tmp.name, path)
 
 
-def verify_sshd(user):
-    settings = subprocess.check_output(["/usr/sbin/sshd", "-T", "-C",
+def verify_sshd(user, config=None):
+    settings = subprocess.check_output(["/usr/sbin/sshd", "-T", *(["-f", str(config)] if config else []), "-C",
         f"user={user},addr=127.0.0.1,host=localhost"], text=True).splitlines()
     settings = {parts[0].lower() + " " + parts[1] for row in settings
                 if len(parts := row.split(None, 1)) == 2}
@@ -60,6 +60,7 @@ def main():
             return
         key = public(args.key or "")
         user = account(key)
+        verify_sshd(user)
         home = REGISTRY / user
         if binding.exists() and binding.read_text().strip() != user:
             sys.exit("Revoke the existing workstation before replacement")

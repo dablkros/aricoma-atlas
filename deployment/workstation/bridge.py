@@ -10,6 +10,7 @@ import select
 import signal
 import socket
 import sys
+import struct
 import time
 
 # Only host-installed drivers may advertise a pending job.
@@ -112,14 +113,24 @@ def pump(conn, source, sink, watch, timeout=145):
     return True
 
 
-def serve(account, registration, source, sink):
+def serve(account, registration, source, sink, probe=None):
     # No forwarding or listener while idle. Disconnect on revocation.
     while registration.read_text().strip() == account:
         job = pending(account)
         if job:
             break
-        if select.select([source], [], [], 1)[0]:
+        ready = select.select([source, probe] if probe else [source], [], [], 1)[0]
+        if source in ready:
             return
+        if probe in ready:
+            with probe.accept()[0] as peer:
+                if struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] != 0:
+                    continue
+                sink.write(b"P")
+                sink.flush()
+                if not select.select([source], [], [], 3)[0] or os.read(source.fileno(), 1) != b"p":
+                    return
+                peer.sendall(b"1")
     else:
         return
     signal.alarm(165)
@@ -156,7 +167,10 @@ def main():
         index = (REGISTRY / account / "operator").read_text().strip()
         if not re.fullmatch("[0-9a-f]{64}", index):
             return 1
-        serve(account, REGISTRY / "bindings" / index, sys.stdin.buffer, sys.stdout.buffer)
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.bind("\0atlas-ws-" + account)
+            probe.listen(2)
+            serve(account, REGISTRY / "bindings" / index, sys.stdin.buffer, sys.stdout.buffer, probe)
     except OSError:
         return 1
     return 0

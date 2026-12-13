@@ -129,6 +129,21 @@ class Workstation(unittest.TestCase):
             self.assertEqual(result, [False])
             self.assertEqual(sink.getvalue(), b"\0\x03xyz")
 
+    def test_idle_agent_answers_only_ping_without_binding_callback(self):
+        from concurrent.futures import ThreadPoolExecutor
+        left, right = socket.socketpair()
+        with left, right, right.makefile("rb") as stdout, right.makefile("wb") as stdin:
+            left.settimeout(2)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                client = pool.submit(mac.session, SimpleNamespace(stdout=stdout, stdin=stdin),
+                                     lambda: self.fail("idle probe bound a port"))
+                try:
+                    left.sendall(b"P")
+                    self.assertEqual(left.recv(1), b"p")
+                finally:
+                    left.shutdown(socket.SHUT_RDWR)
+                client.result(timeout=3)
+
     def test_paired_callback_lifetime(self):
         # Simulate SSH stdin/stdout with a socket pair and a single local browser.
         from concurrent.futures import ThreadPoolExecutor

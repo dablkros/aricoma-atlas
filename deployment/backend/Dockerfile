@@ -33,6 +33,7 @@ RUN for attempt in 1 2 3; do \
         echo "Ansible Galaxy unavailable; retrying collection install (${attempt}/3)"; \
         sleep "$((attempt * 10))"; \
     done
+COPY deployment/workstation/mac.py deployment/workstation/bridge.py deployment/workstation/setup.py /app/deployment/workstation/
 COPY --chown=atlas:atlas atlas /app/atlas
 COPY --from=novnc /novnc /app/atlas/static/novnc
 COPY --chown=atlas:atlas scripts /app/scripts

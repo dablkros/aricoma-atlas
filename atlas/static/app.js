@@ -351,6 +351,7 @@ function requireOperatorToken() {
 }
 
 function renderAdminSession() {
+  window.syncWorkstations?.(state.authenticated && state.principal?.role === "admin");
   if (state.authenticated) {
     elements.adminSessionIdentity.textContent = state.principal.username;
     elements.adminSessionIdentity.hidden = false;

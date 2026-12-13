@@ -1,0 +1,11 @@
+[Unit]
+Description=Atlas workstation registration and connection checks
+[Socket]
+ListenStream=/run/atlas-checkpoint/workstations
+DirectoryMode=0711
+SocketMode=0600
+SocketUser=atlas
+Accept=yes
+MaxConnections=8
+[Install]
+WantedBy=sockets.target

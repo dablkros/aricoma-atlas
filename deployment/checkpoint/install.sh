@@ -5,7 +5,7 @@ test "$(id -u)" = 0
 test -x /usr/bin/docker
 test "$(findmnt -no FSTYPE /run)" = tmpfs
 install -d -m 0755 /usr/local/lib/atlas-checkpoint /usr/local/lib/atlas-workstations
-install -o root -g root -m 0755 deployment/workstation/{bridge,register}.py /usr/local/lib/atlas-workstations/
+install -o root -g root -m 0755 deployment/workstation/{bridge,register,manager,enable}.py /usr/local/lib/atlas-workstations/
 install -o root -g root -m 0644 deployment/workstation/sshd.match /usr/local/lib/atlas-workstations/
 if [[ -n "${ATLAS_CHECKPOINT_SSH_USER:-}" ]]; then
     [[ "$ATLAS_CHECKPOINT_SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
@@ -26,7 +26,9 @@ for module in broker runtime request runtime_profile ssh_session; do
 done
 install -o root -g root -m 0644 deployment/checkpoint/atlas-checkpoint{.socket,@.service} /etc/systemd/system/
 install -o root -g root -m 0644 deployment/checkpoint/atlas-runtime-reconcile.{service,timer} /etc/systemd/system/
+install -o root -g root -m 0644 deployment/workstation/atlas-workstations{.socket,@.service} /etc/systemd/system/
 systemctl daemon-reload
+systemctl enable --now atlas-workstations.socket
 systemctl enable --now atlas-checkpoint.socket
 systemctl is-active --quiet atlas-checkpoint.socket
 systemctl enable --now atlas-runtime-reconcile.timer

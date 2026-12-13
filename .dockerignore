@@ -10,6 +10,8 @@
 !automation/**
 !deployment/
 !deployment/backend/
+!deployment/workstation/
+!deployment/workstation/*.py
 !deployment/backend/Dockerfile
 !deployment/checkpoint/
 !deployment/checkpoint/*.py

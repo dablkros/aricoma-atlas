@@ -76,8 +76,14 @@ def local_listener():
 
 def session(child, listen=local_listener):
     source, sink = child.stdout, child.stdin
-    if os.read(source.fileno(), 1) != b"B":
-        return
+    while True:
+        event = os.read(source.fileno(), 1)
+        if event == b"B":
+            break
+        if event != b"P":
+            return
+        sink.write(b"p")
+        sink.flush()
     with listen() as listener:
         listener.listen(1)
         sink.write(b"R")

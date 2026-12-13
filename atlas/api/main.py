@@ -81,6 +81,8 @@ def create_app(
     application.include_router(status.router, prefix=settings.api_prefix)
     if settings.oxidized_enabled:
         application.include_router(oxidized.router, prefix=settings.api_prefix)
+    from atlas.api.routes.workstations import router as workstation_router
+    application.include_router(workstation_router, prefix=settings.api_prefix)
     from atlas.vpn.interactive import router as interactive_router
     application.include_router(interactive_router, prefix=settings.api_prefix)
     application.include_router(prophylaxis.router, prefix=settings.api_prefix)

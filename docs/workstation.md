@@ -15,7 +15,45 @@ and never receives a password or the provider URL from Atlas. It is independent 
 the browser's cookies. Use one trusted local user session, since other processes
 on that Mac could race the provider for the single localhost connection.
 
-## Enroll
+## Settings → Workstations
+
+Deploy the current branch with sudo ./update.sh. On Ubuntu, if the workstation
+policy is missing, keep VM console access and a second administrator connection.
+Run the following once as a VM administrator after reviewing the account prefix.
+The helper backs up sshd_config under /root, validates a candidate before
+replacement and reloads SSH. Verify a fresh administrator login before disconnecting.
+
+    sudo /usr/local/lib/atlas-workstations/enable.py
+
+1. In the HTTPS console sign in as an Atlas administrator. Open **Settings ·
+   Workstations** in the top bar and select **Pair new workstation**. Enter a
+   name, the VM's canonical FQDN and SSH port. Generate a five-minute code.
+2. Download the ZIP, extract it and open Terminal in that folder on the Mac.
+   Use Python 3.9+ from a stable installation. Run **python3 -IB setup.py**.
+   Compare the server fingerprint with **sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub**
+   on the VM console before proceeding. Paste the code when prompted.
+3. The default browser must use the same signed-in Atlas session. The installer
+   opens Atlas with the workstation public key and a one-time proof in a URL
+   fragment. The page clears the fragment before submitting it with CSRF protection.
+   Compare the Mac key fingerprint shown in Terminal with the approval screen.
+   Approve, then return to Terminal and press Return to activate the LaunchAgent.
+4. Choose **Test connection**. A live response confirms an idle SSH agent round trip.
+   Last verified is the last observed successful check, persisted at most once
+   per 30 seconds. During a VPN sign-in the agent is busy and may not respond.
+   Select **Paired workstation** with the name of the Mac for tests and collection.
+5. **Change endpoint** repeats the process on the same Mac with its existing key.
+   The server shows the approved endpoint. The Mac applies it only after the
+   installer finishes. A changed server key requires the separate verified
+   rotation procedure below. **Revoke workstation** removes access on the VM.
+   On the Mac stop retries using python3 ~/.atlas-workstation/mac.py stop.
+
+The one-time challenge is kept in the current backend process for five minutes.
+Restarting Atlas invalidates incomplete challenges. Completed registrations live
+on the host. One workstation per operator is supported. First enrollment switches
+the entire host to paired mode for local browser sign-in. Offline or revoked
+workstations never silently use the previous manual SSH account.
+
+## Manual CLI enrollment
 
 1. On the Mac use a stable installation of Python 3.9+ and OpenSSH. From the
    Atlas checkout, as the signed-in user, create the dedicated key once.
