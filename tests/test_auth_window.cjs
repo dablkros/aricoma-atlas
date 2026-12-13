@@ -62,6 +62,11 @@ function fixture(blocked = false) {
   assert.deepEqual(local.calls, ['POST']);
   assert.equal(local.child.closed, false);
   assert.equal(local.viewer.onconnect, undefined);
+  const paired = fixture();
+  await paired.run('CONNECTING', 'SSH_PAIRED', 'SSH_WAITING', 'SSH_LINK', 'FINISHED');
+  assert.equal(paired.elements['.ssh-step'].hidden, true);
+  assert.equal(paired.child.location.destination, 'https://login.example.org/start');
+  assert.deepEqual(paired.calls, ['POST']);
   const failed = fixture();
   await failed.run('CONNECTING', 'AUTH_REQUIRED', 'AUTHENTICATING', 'FAILED', 'FINISHED');
   assert.equal(failed.child.closed, false);

@@ -59,6 +59,9 @@ in the profile or sent to OpenBao.
 
 ## Local sign-in via OpenSSH
 
+For automatic local sign-in see [Paired workstations](workstation.md).
+The following manual setup applies only before workstation pairing is enabled.
+
 Existing profiles default to the isolated browser. For local sign-in, authorize
 one non-root VM login during the update. Run the following in the VM checkout
 as that operator. Later updates retain the setting. To revoke it, remove the

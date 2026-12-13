@@ -423,7 +423,7 @@
                   <option value="isolated">Isolated browser on Atlas</option>
                   <option value="ssh">This browser via SSH</option>
                 </select>
-                <small>Local sign-in uses your existing browser session and requires the atlas-vpn SSH profile. The local browser controls its own history and cookies.</small>
+                <small>Local sign-in uses your existing browser session and requires a paired workstation or the manual atlas-vpn SSH profile. The local browser controls its own history and cookies.</small>
                 <label for="vpn-import-provider">Identity provider</label>
                 <select id="vpn-import-provider"><option value="entra">Microsoft Entra ID</option><option value="custom">Custom SAML</option></select>
                 <label for="vpn-import-auth-hosts">Additional authentication domains</label>
@@ -782,7 +782,7 @@
             <label for="vpn-test-browser">Sign-in browser</label>
             <select id="vpn-test-browser"><option value="isolated">Isolated browser on Atlas</option><option value="ssh">This browser via SSH</option></select>
             <button type="button" class="button button-secondary" id="vpn-test-browser-save" disabled>Save browser for this profile</button>
-            <small>Applies to tests and collection. Local sign-in requires the atlas-vpn SSH profile.</small>
+            <small>Applies to tests and collection. Local sign-in requires a paired workstation or the manual atlas-vpn SSH profile.</small>
           </div>
           <div class="field-group"><label for="vpn-test-port">TCP port</label><input id="vpn-test-port" type="number" min="1" max="65535" value="22"><small id="vpn-test-port-help">Use a management port known to answer, for example SSH 22 or HTTPS 443.</small></div>
         </div>

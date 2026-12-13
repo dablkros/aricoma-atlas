@@ -1,0 +1,10 @@
+# Include at the end of sshd_config, outside the global Ubuntu drop-in directory.
+Match User atlasws-*
+    AuthenticationMethods publickey
+    AuthorizedKeysFile .ssh/authorized_keys
+    AuthorizedKeysCommand none
+    TrustedUserCAKeys none
+    DisableForwarding yes
+    PermitTTY no
+    PermitUserRC no
+    ForceCommand atlas-workstation

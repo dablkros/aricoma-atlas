@@ -337,7 +337,7 @@ class InteractiveConnectivityTests(unittest.TestCase):
         if outcome == "cleanup":
             cleanup.side_effect = RuntimeError("simulated cleanup failure")
         lease.__globals__.update(ROOT=self.root, POLICY_FILE=policy, launch=launch,
-                                 ssh_accounts=lambda: {"ssh_uid": 1000, "backend_uid": 1001},
+                                 ssh_accounts=lambda operator: {"ssh_uid": 1000, "backend_uid": 1001},
                                  load_profile=lambda request: dict(gateway=request.gateway, hosts={},
                                      browser="ssh" if local else "isolated", targets=list(request.targets)),
                                  runtime=lambda: Mock(),

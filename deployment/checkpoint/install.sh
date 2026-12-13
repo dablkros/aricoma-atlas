@@ -4,7 +4,9 @@ set -euo pipefail
 test "$(id -u)" = 0
 test -x /usr/bin/docker
 test "$(findmnt -no FSTYPE /run)" = tmpfs
-install -d -m 0755 /usr/local/lib/atlas-checkpoint
+install -d -m 0755 /usr/local/lib/atlas-checkpoint /usr/local/lib/atlas-workstations
+install -o root -g root -m 0755 deployment/workstation/{bridge,register}.py /usr/local/lib/atlas-workstations/
+install -o root -g root -m 0644 deployment/workstation/sshd.match /usr/local/lib/atlas-workstations/
 if [[ -n "${ATLAS_CHECKPOINT_SSH_USER:-}" ]]; then
     [[ "$ATLAS_CHECKPOINT_SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
     ssh_uid="$(id -u "$ATLAS_CHECKPOINT_SSH_USER")"

@@ -134,12 +134,13 @@ async function watchAuthentication(run, onProgress = null, popup = null) {
           }
           return info.result;
         }
-        if (popup?.closed && ['CONNECTING','AUTH_REQUIRED','AUTHENTICATING','SSH_REQUIRED','SSH_WAITING','SSH_LINK'].includes(info.state)) await cancel();
+        if (popup?.closed && ['CONNECTING','AUTH_REQUIRED','AUTHENTICATING','SSH_REQUIRED','SSH_PAIRED','SSH_WAITING','SSH_LINK'].includes(info.state)) await cancel();
         if (info.state === 'IDLE') throw new Error('test_expired');
         onProgress(info.state, cancel);
       }
-      if (!cancelled && ['SSH_REQUIRED','SSH_WAITING','SSH_LINK'].includes(info.state)) {
+      if (!cancelled && ['SSH_REQUIRED','SSH_PAIRED','SSH_WAITING','SSH_LINK'].includes(info.state)) {
         const text = info.state === 'SSH_REQUIRED' ? 'Connect to Atlas using SSH'
+          : info.state === 'SSH_PAIRED' ? 'Waiting for your paired workstation…'
           : info.state === 'SSH_WAITING' ? 'Tunnel ready. Preparing your identity provider…'
           : 'Continue to your identity provider';
         if (popup && !await popup.ready) {

@@ -4019,6 +4019,7 @@ function checkpointTestProgress(phase, cancel) {
   const titles = {
     CONNECTING: "Preparing isolated Check Point VPN",
     SSH_REQUIRED: "Open the Atlas SSH profile in Terminal",
+    SSH_PAIRED: "Waiting for your paired workstation",
     SSH_WAITING: "SSH connected. Preparing sign-in",
     SSH_LINK: "Opening the identity provider",
     SSH_AUTHENTICATING: "Finish sign-in and MFA in your browser",

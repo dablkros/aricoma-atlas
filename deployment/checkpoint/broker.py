@@ -84,8 +84,15 @@ def discover_methods(conn, folder, key):
     discovery_error(conn, "discovery_timeout")
 
 
-def ssh_accounts():
+def ssh_accounts(operator):
     import pwd
+    # Once pairing is enabled, missing/revoked registrations must fail closed.
+    if Path("/etc/atlas-workstations/bindings").exists():
+        sys.path.insert(0, "/usr/local/lib/atlas-workstations")
+        from bridge import pairing
+        user, uid = pairing(operator)
+        return {"ssh_uid": uid, "backend_uid": pwd.getpwnam("atlas").pw_uid,
+                "workstation": user}
     path = Path(__file__).with_name("ssh-user")
     meta = path.stat()
     if meta.st_uid != 0 or meta.st_mode & 0o022 or not path.is_file() or path.is_symlink():
@@ -116,7 +123,7 @@ def lease(conn):
     local = profile.get("browser") == "ssh" and not discovery
     if local:
         try:
-            profile.update(ssh_accounts())
+            profile.update(ssh_accounts(validated.admin))
         except (OSError, KeyError, ValueError):
             conn.sendall(b"ssh_unconfigured\n")
             return
@@ -129,6 +136,10 @@ def lease(conn):
         if local:
             (folder / "ssh").mkdir(mode=0o711)
             (folder / "ssh").chmod(0o711)
+            if "workstation" in profile:
+                marker = folder / "ssh/workstation"
+                marker.write_text(profile["workstation"])
+                marker.chmod(0o644)
             (ROOT / "ssh").symlink_to(folder / "ssh")
         # Worker sees children. Browser and collector cannot access each other.
         for role, uid in (("browser", 12001), ("collector", 12002)):

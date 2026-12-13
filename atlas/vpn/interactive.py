@@ -97,7 +97,7 @@ class Grant:
             if (self.folder / "ssh_connected").exists():
                 return "SSH_WAITING"
             if (self.folder / "ssh/control").is_socket():
-                return "SSH_REQUIRED"
+                return "SSH_PAIRED" if (self.folder / "ssh/workstation").is_file() else "SSH_REQUIRED"
             return "CONNECTING"
         if deadline:
             if deadline <= time.time():
@@ -304,11 +304,11 @@ _TEST_FAILURES = {
     "checkpoint_ike_denied": ("ike", "The gateway explicitly rejected IPsec authentication."),
     "checkpoint_office_mode_failed": ("ike", "The gateway accepted IKE authentication but Office Mode or the subsequent IPsec exchange failed."),
     "checkpoint_ike_exchange_failed": ("ike", "The VPN client received the browser code but did not complete the IPsec exchange."),
-    "checkpoint_ssh_unconfigured": ("validation", "Run the Atlas updater with ATLAS_CHECKPOINT_SSH_USER set to the approved VM login."),
+    "checkpoint_ssh_unconfigured": ("validation", "Check the workstation registration for this Atlas administrator or the manual SSH configuration."),
     "checkpoint_ssh_no_callback": ("ike", "No browser callback reached the SSH tunnel. Check local network access in the browser and SSH forwarding."),
     "checkpoint_ssh_after_callback": ("ike", "The SSH socket accepted a connection, but the VPN client did not confirm receipt of a browser code."),
-    "checkpoint_ssh_timeout": ("worker", "The SSH tunnel was not started in time. Open the Atlas SSH profile in Terminal."),
-    "checkpoint_ssh_lost": ("worker", "The SSH session ended before the VPN was ready. Keep Terminal open during sign-in."),
+    "checkpoint_ssh_timeout": ("worker", "The SSH tunnel was not started in time. Check the paired workstation agent or start the manual SSH profile."),
+    "checkpoint_ssh_lost": ("worker", "The SSH session ended before the VPN was ready. Check the workstation connection and start a new sign-in."),
     "checkpoint_challenge_missing": ("ike", "snx-rs returned no SAML sign-in URL. Check the selected login method and IPsec gateway."),
     "checkpoint_challenge_timeout": ("ike", "Timed out waiting for the gateway to start SAML sign-in."),
     "checkpoint_destination_denied": ("ike", "The HTTPS sign-in domain is outside the approved profile. Verify the identity provider before adding a domain."),
