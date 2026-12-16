@@ -1,20 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Only configure the disposable GitHub runner, before starting any services.
+# Keep Docker Hub independent of mirror.gcr.io, including on HTTP 429.
 [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
-config=/etc/docker/daemon.json
-tmp="$(mktemp)"
-trap 'rm -f "$tmp"' EXIT
-if sudo test -s "$config"; then
-  sudo cat "$config"
-else
-  echo '{}'
-fi | jq '."registry-mirrors" = (["https://mirror.gcr.io"] + (."registry-mirrors" // []) | unique)' > "$tmp"
-sudo dockerd --validate --config-file "$tmp"
-sudo install -D -m 0600 "$tmp" "$config"
-sudo systemctl restart docker
-docker info >/dev/null
+# The upgrade job checks out an older release after this step.
+bin="$(mktemp -d "$RUNNER_TEMP/atlas-docker.XXXXXX")"
+ln -s "$(command -v docker)" "$bin/docker-real"
+install -m 0755 .github/scripts/ci-compose-pull.sh "$bin/docker"
+echo "$bin" >> "$GITHUB_PATH"
 
 # Compose uses the original tag in both validation and integration jobs.
 image="$(docker compose -f deployment/openbao/docker-compose.yml config --images)"
