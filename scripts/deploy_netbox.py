@@ -1369,6 +1369,7 @@ def start_netbox_worker(
         [
             "up",
             "-d",
+            "--no-deps",
             "netbox-worker",
         ],
     )
@@ -1642,25 +1643,40 @@ def validate_api_token(
     base_url,
     token,
 ):
-    try:
-        response = requests.get(
-            (
-                f"{base_url}"
-                "/api/users/users/"
-                "?limit=1"
-            ),
-            headers=token_headers(
-                token
-            ),
-            timeout=15,
-        )
+    # A healthy container may still have stale PostgreSQL connections.
+    # Retry only this read. Replaying a provisioning POST can mint extra tokens.
+    for delay in (0, 2, 4, 8, 16):
+        if delay:
+            time.sleep(delay)
+        try:
+            response = requests.get(
+                f"{base_url}/api/users/users/?limit=1",
+                headers=token_headers(token),
+                timeout=15,
+                allow_redirects=False,
+            )
+        except (requests.Timeout, requests.ConnectionError):
+            reason = "connection failed or timed out"
+        else:
+            status = response.status_code
+            if status == 200:
+                return True
+            if status in (401, 403):
+                try:
+                    data = response.json()
+                except ValueError:
+                    data = None
+                detail = data.get("detail") if isinstance(data, dict) else None
+                if detail in ("Invalid v1 token", "Invalid v2 token", "Token expired"):
+                    return False
+            reason = f"HTTP {status}"
+            if status not in (408, 429) and not 500 <= status < 600:
+                break
+        info(f"NetBox token validation unavailable ({reason})")
 
-    except requests.RequestException:
-        return False
-
-    return (
-        response.status_code
-        == 200
+    raise RuntimeError(
+        f"Cannot verify NetBox API token ({reason}). "
+        "Check NetBox and PostgreSQL health and API permissions. OpenBao unchanged."
     )
 
 
@@ -1744,6 +1760,7 @@ def provision_api_token(
                     "application/json",
             },
             timeout=30,
+            allow_redirects=False,
         )
 
     except requests.RequestException as exc:
@@ -1760,8 +1777,7 @@ def provision_api_token(
         raise RuntimeError(
             "NetBox API token provisioning "
             f"failed with HTTP "
-            f"{response.status_code}: "
-            f"{response.text}"
+            f"{response.status_code}. Check NetBox and PostgreSQL logs."
         )
 
     try:
