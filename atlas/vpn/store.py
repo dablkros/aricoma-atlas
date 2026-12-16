@@ -24,7 +24,7 @@ class VPNConnectionConflict(VPNStoreError):
 
 
 class SQLiteVPNConnectionStore:
-    SCHEMA_VERSION = 4
+    SCHEMA_VERSION = 5
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
@@ -125,6 +125,15 @@ class SQLiteVPNConnectionStore:
                                "NOT NULL DEFAULT 'isolated' CHECK (checkpoint_browser IN ('isolated','ssh'))")
             connection.execute("INSERT INTO vpn_registry_migrations (version, applied_at) VALUES (?, ?)",
                                (4, datetime.now(timezone.utc).isoformat()))
+        if 5 not in versions:
+            for column in ("tunnel_type", "transport_type", "ike_version"):
+                connection.execute(f"ALTER TABLE vpn_connections ADD COLUMN {column} TEXT")
+            # Before v5 the client always requested kernel IPsec, even on new hosts.
+            connection.execute("UPDATE vpn_connections SET tunnel_type='ipsec', "
+                               "transport_type='kernel', ike_version='auto' "
+                               "WHERE driver='checkpoint-snx' AND protocol='ipsec'")
+            connection.execute("INSERT INTO vpn_registry_migrations (version, applied_at) VALUES (?, ?)",
+                               (5, datetime.now(timezone.utc).isoformat()))
         connection.commit()
 
     @staticmethod
@@ -132,6 +141,8 @@ class SQLiteVPNConnectionStore:
         try:
             prefixes = json.loads(row["allowed_prefixes_json"])
             return VPNConnectionRecord(
+                tunnel_type=row["tunnel_type"], transport_type=row["transport_type"],
+                ike_version=row["ike_version"],
                 checkpoint_browser=row["checkpoint_browser"],
                 checkpoint_gateway_ipv4=row["checkpoint_gateway_ipv4"],
                 checkpoint_login=row["checkpoint_login"],
@@ -184,9 +195,10 @@ class SQLiteVPNConnectionStore:
                 )
                 database.execute(
                     "UPDATE vpn_connections SET checkpoint_login = ?, checkpoint_auth_hosts = ?, "
-                    "checkpoint_gateway_ipv4 = ?, checkpoint_browser = ? WHERE connection_id = ?",
+                    "checkpoint_gateway_ipv4 = ?, checkpoint_browser = ?, tunnel_type = ?, transport_type = ?, ike_version = ? WHERE connection_id = ?",
                     (fields["checkpoint_login"], json.dumps(fields["checkpoint_auth_hosts"]),
-                     fields["checkpoint_gateway_ipv4"], fields["checkpoint_browser"], fields["connection_id"]),
+                     fields["checkpoint_gateway_ipv4"], fields["checkpoint_browser"],
+                     fields["tunnel_type"], fields["transport_type"], fields["ike_version"], fields["connection_id"]),
                 )
                 row = database.execute(
                     "SELECT * FROM vpn_connections WHERE id = ?", (identifier,)
@@ -280,9 +292,10 @@ class SQLiteVPNConnectionStore:
                     raise VPNConnectionNotFound()
                 database.execute(
                     "UPDATE vpn_connections SET checkpoint_login = ?, checkpoint_auth_hosts = ?, "
-                    "checkpoint_gateway_ipv4 = ?, checkpoint_browser = ? WHERE connection_id = ?",
+                    "checkpoint_gateway_ipv4 = ?, checkpoint_browser = ?, tunnel_type = ?, transport_type = ?, ike_version = ? WHERE connection_id = ?",
                     (fields["checkpoint_login"], json.dumps(fields["checkpoint_auth_hosts"]),
-                     fields["checkpoint_gateway_ipv4"], fields["checkpoint_browser"], fields["connection_id"]),
+                     fields["checkpoint_gateway_ipv4"], fields["checkpoint_browser"],
+                     fields["tunnel_type"], fields["transport_type"], fields["ike_version"], fields["connection_id"]),
                 )
                 row = database.execute(
                     "SELECT * FROM vpn_connections WHERE connection_id = ?",

@@ -323,9 +323,12 @@ def prophylaxis_report_command(
     dependencies=[Depends(run_authorized)],
     summary="Download a complete authorized JSON report",
 )
-def prophylaxis_report_download(run_id: UUID, artifact: str, request: Request) -> FileResponse:
+def prophylaxis_report_download(
+    run_id: UUID, artifact: str, request: Request, f5: bool = False,
+) -> FileResponse:
     try:
-        path = request.app.state.dependencies.prophylaxis_runs.store.site_report_path(run_id, artifact)
+        store = request.app.state.dependencies.prophylaxis_runs.store
+        path = store.site_report_path(run_id, artifact, f5=f5)
     except RunNotFoundError:
         raise AtlasError(404, "prophylaxis_report_not_found", "The report does not exist") from None
     except RunStoreError:

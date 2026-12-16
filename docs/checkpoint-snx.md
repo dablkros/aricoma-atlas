@@ -6,6 +6,33 @@ and assigns it to a NetBox Site. Test VPN and Prophylaxia resolve authorized
 management targets through the existing registry and NetBox integration.
 No per-customer `/etc/atlas/checkpoint.json` is required.
 
+## Tunnel and transport
+
+New Check Point SAML profiles use protocol ipsec, tunnel_type ipsec,
+transport_type udp and ike_version auto. Registry migration v5 records the prior
+kernel setting on legacy IPsec rows. To try UDP on an existing connection, open
+**Test VPN**, choose **UDP – Userspace TUN**, leave IKE on **Auto** and select
+**Save VPN settings**. This affects tests and collection. Re-import is unnecessary.
+Explicit transport choices persist through unrelated profile edits. The PATCH
+endpoint also accepts transport_type alone. SSL uses protocol ssl-vpn and
+tunnel_type ssl. Switching to SSL clears IPsec options and omits both arguments.
+
+The accepted IPsec modes are udp, tcpt, kernel and auto. Auto delegates selection
+to snx-rs 6.7.2, including its native negotiation behavior. Atlas never retries
+with another transport. IKE accepts auto, 1 or 2. The worker reports the actual
+client choice and observed interface through transport_type and tunnel_interface.
+UDP and TCPT use snx-tun, kernel uses snx-xfrm and SSL uses snx-tun.
+The reported 69-second standalone UDP run is preliminary. The original kernel
+failure is unconfirmed.
+
+Only the worker gets /dev/net/tun with read/write access for UDP, TCPT, Auto or
+SSL. The Runtime Manager checks the host device before creating the network.
+The worker checks TUNGETFEATURES before discovery for a connection job.
+The browser and collector receive no TUN device. The client reports the selected
+IPsec peer before keepalives begin. Only worker UID 0 may send UDP/18234 to that
+peer on the selected tunnel. See [snx-rs 6.7.2 keepalive](https://github.com/ancwrd1/snx-rs/blob/v6.7.2/crates/snxcore/src/tunnel/ipsec/keepalive.rs)
+and [transport options](https://github.com/ancwrd1/snx-rs/blob/v6.7.2/apps/snx-rs/src/cmdline.rs).
+
 ## Deployment on the existing VM
 
 Use a maintenance window with no active VPN jobs. Commit and publish the reviewed
@@ -51,7 +78,7 @@ The old policy file is no longer consulted and may be archived by the administra
    provider page in the selected browser.
 
 The method and domain list are stored as secret-free VPN metadata in SQLite
-schema version 4. Existing profiles are migrated without changing Fortinet
+schema version 5. Existing profiles are migrated without changing Fortinet
 credentials. Previously saved Check Point profiles without a method must be
 updated before testing. The PATCH connection API accepts `checkpoint_login`
 and `checkpoint_auth_hosts`. Microsoft passwords and tokens are never stored
@@ -238,13 +265,14 @@ policy and the bridge is IPv4-only.
 Worker egress is limited to the pinned gateway, VPN transport, loopback and
 authorized tunnel probes. Browser traffic is limited by exact-domain Chromium
 policy and public destination IPv4/443 nftables rules. Collector traffic is
-limited to selected IPv4 destinations on snx-xfrm and TCP/22. Loss of the tunnel
+limited to authorized IPv4 destinations on the VPN interface and TCP/22. Loss of the tunnel
 cannot move collector traffic to eth0. Shared CDN IPs remain a limitation of
 IP-level filtering. Chromium policy and redirect behavior require VM acceptance.
 
-Tunnel validation checks the Office Mode address, XFRM interface, paired ESP
-states, inbound/outbound policy, target routes and a bound TCP probe without
-printing IPsec keys. Collection reuses `atlas.vpn.collector_app` and the existing
+Tunnel validation checks a live client, an UP interface of the expected kind,
+its assigned IPv4 address, every target route and a bound TCP probe.
+Kernel mode additionally requires paired ESP states and inbound/outbound
+policies for the same XFRM interface ID. No IPsec keys are requested. Collection reuses `atlas.vpn.collector_app` and the existing
 Prophylaxia command execution and result handling. Worker failure ends the lease.
 
 Cleanup removes browser, collector, worker and the session network, then the
@@ -264,7 +292,8 @@ replacing the global lease lock and validating parallel isolation.
 ## Dependencies and compatibility
 
 Docker Engine, Compose, systemd, tmpfs `/run`, IPv4 bridge networking and a Linux
-kernel with nftables, XFRM_USER, XFRM_INTERFACE and ESP support are required.
+kernel with nftables are required. Userspace modes need Linux TUN.
+Kernel mode requires XFRM_USER, XFRM_INTERFACE and ESP support.
 Keep the existing Atlas requirement for Docker Engine 28 or newer for loopback
 port isolation. snx-rs is installed only in the worker image.
 
@@ -274,16 +303,15 @@ The first build needs access to GitHub and crates.io and takes longer than an
 image refresh. The source archive, patch and license are in /usr/share/doc/snx-rs/.
 The images use Python 3.13.16 slim Bookworm, Chromium, Xvfb, x11vnc, socat and xdotool.
 
-The worker uses kernel IPsec. Docker sets IPv4 defaults in its network namespace.
+Docker sets IPv4 defaults in its network namespace.
 The client verifies rp_filter=2, promote_secondaries=1, forwarding=0 and
-disable_policy=0 on the new XFRM interface. A mismatch stops setup while
+disable_policy=0 on the new tunnel interface. A mismatch stops setup while
 /proc/sys stays read-only. Rebuild the worker and update the Runtime Manager
 together. No host sysctl changes are required.
 
 An SSH callback connection alone does not confirm OTP receipt. Empty files in
 /lease mark OTP receipt, IKEv1 status, session creation and XFRM setup without
-storing the code or login URL. A successful test still requires IPsec states,
-policies, routing and the selected TCP probe.
+storing the code or login URL. Authentication alone never completes a connectivity test.
 The collector derives from the existing Atlas backend image. noVNC 1.6.0 is
 served locally by the existing SPA. Debian package versions follow the configured
 Bookworm repositories and are not fully reproducible snapshots.
@@ -307,12 +335,30 @@ built in that local environment. No real customer authentication was initiated.
 
 On an isolated Linux VM with iproute2, nftables and util-linux installed, run
 the synthetic namespace check. It uses only local fixture listeners, verifies
-XFRM link creation and checks IPv4 and IPv6 fallback after the link disappears.
+XFRM link creation and a synthetic TCP SYN from the collector UID on a real
+TUN interface. It checks IPv4 and IPv6 fallback after the link disappears.
 It compares host routes and resolver contents before and after the test.
 
 ```bash
 sudo bash /opt/aricoma-atlas/deployment/checkpoint/verify_isolation.sh
 ```
+
+### Linux acceptance
+
+For an approved device use the optional **Check stability for 10 minutes** in
+Test VPN. Keep the Atlas tab active. Complete SAML and any MFA required by the
+provider. The timer starts after the first successful TCP/22 probe. Atlas checks
+process, interface, address and routing throughout, requires a recent IPsec
+keepalive reply and repeats the TCP probe at the end. Cancellation, UI session
+loss and worker failure trigger normal lease cleanup. A short test does not
+establish stability or authenticate to a device.
+
+Confirm UDP and snx-tun in the result. Independently confirm both directions of
+UDP-encapsulated ESP using authorized gateway counters during the run. A port
+response alone cannot identify ESP. Run an authorized collection separately to
+verify SSH login and collector execution. Confirm that the lease containers,
+network, tunnel and routes disappear after both jobs. Repeat the existing
+Fortinet workflow. Keep customer IPs, cookies, OTPs and keys out of test reports.
 
 Verify all of the following before customer use.
 
@@ -325,7 +371,7 @@ Verify all of the following before customer use.
 - Confirm TLS, login, wrong Origin rejection, expired-session rejection and
   cross-tenant profile/target rejection. Confirm the browser is ready before
   the OTP countdown starts and disappears immediately after authentication.
-- Verify only snx-xfrm carries collector traffic. Remove the tunnel route and
+- Verify only the selected VPN interface carries collector traffic. Remove the tunnel route and
   kill the VPN process during collection. Test IPv6, direct management access,
   unapproved navigation, clipboard, downloads and denied authentication domains.
 - Cancel at each lifecycle stage. Kill browser, worker and collector separately.

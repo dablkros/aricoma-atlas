@@ -16,13 +16,41 @@ def ip(*args):
     return subprocess.check_output(["ip", *args], timeout=3, text=True)
 
 
-def ready(targets):
-    links = json.loads(ip("-j", "-d", "addr", "show", "dev", "snx-xfrm"))
+def selection(profile):
+    # The interface alone cannot distinguish UDP, TCPT and SSL.
+    transport = "ssl" if profile.tunnel_type == "ssl" else (root / "esp_transport").read_text().strip()
+    interface = profile.interfaces().get(transport)
+    if not interface:
+        (root / "transport_mismatch").touch()
+        raise ValueError("transport_mismatch")
+    return transport, interface
+
+
+def tun_available():
+    import fcntl
+    # Linux TUNGETFEATURES, no device creation or namespace changes.
+    with open("/dev/net/tun", "r+b", buffering=0) as tun:
+        return bool(int.from_bytes(fcntl.ioctl(tun, 0x800454cf, bytes(4)), "little") & 1)
+
+
+def ready(targets, interface):
+    links = json.loads(ip("-j", "-d", "addr", "show", "dev", interface))
     link = links[0]
     info = link["linkinfo"]
-    if info["info_kind"] != "xfrm" or not any(a["family"] == "inet" and a["scope"] == "global"
-                                               for a in link["addr_info"]):
+    if not targets or "UP" not in link["flags"] or link["ifname"] != interface:
         return False
+    if not any(a["family"] == "inet" and a["scope"] == "global"
+               for a in link["addr_info"]):
+        return False
+    if interface == "snx-tun":
+        if info["info_kind"] != "tun" or info.get("info_data", {}).get("type", "tun") != "tun":
+            return False
+    elif interface != "snx-xfrm" or info["info_kind"] != "xfrm" or not xfrm_ready(info):
+        return False
+    return all(json.loads(ip("-j", "route", "get", t))[0]["dev"] == interface for t in targets)
+
+
+def xfrm_ready(info):
     ident = int(str(info["info_data"]["if_id"]), 0)
     # Never request key material or send diagnostics to stdout.
     states = ip("xfrm", "state", "list", "nokeys")
@@ -39,13 +67,11 @@ def ready(targets):
         if match and re.search(marker, block):
             directions.add(match[1])
     return (any(a != b and (b, a) in pairs for a, b in pairs)
-            and directions == {"in", "out"}
-            and all(json.loads(ip("-j", "route", "get", t))[0]["dev"] == "snx-xfrm"
-                    for t in targets))
+            and directions == {"in", "out"})
 
 
-def office_address():
-    links = json.loads(ip("-j", "-4", "addr", "show", "dev", "snx-xfrm"))
+def office_address(interface):
+    links = json.loads(ip("-j", "-4", "addr", "show", "dev", interface))
     for entry in links[0]["addr_info"]:
         if entry["family"] == "inet" and entry["scope"] == "global":
             address = ipaddress.IPv4Address(entry["local"])
@@ -54,10 +80,10 @@ def office_address():
     raise ValueError("office_address_missing")
 
 
-async def probe_target(target, address):
-    # A disappearing XFRM route must never send a management probe via eth0.
+async def probe_target(target, address, interface):
+    # A disappearing tunnel route must never send a management probe via eth0.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"snx-xfrm\0")
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode("ascii") + b"\0")
         probe.bind((address, 0))
         probe.setblocking(False)
         try:
@@ -68,7 +94,18 @@ async def probe_target(target, address):
             raise
 
 
-def protect(config, targets):
+def allow_keepalive(interface):
+    # snx-rs 6.7.2 binds this inner UDP flow to its tunnel. Never allow it on eth0.
+    if interface not in ("snx-tun", "snx-xfrm"):
+        raise ValueError("invalid_interface")
+    addr = ipaddress.IPv4Address((root / "ka_peer").read_text())
+    if addr.is_unspecified or addr.is_loopback or addr.is_multicast or addr.is_link_local:
+        raise ValueError("invalid_keepalive_peer")
+    rule = f'add rule inet atlas output meta skuid 0 oifname "{interface}" ip daddr {addr} udp dport 18234 accept'
+    subprocess.run(["nft", "-f", "-"], input=rule + "\n", check=True, text=True, timeout=4)
+
+
+def protect(config, targets, interfaces):
     lines = ["table inet atlas {", "chain input { type filter hook input priority 0; policy drop; iifname lo accept; ct state established,related accept; udp sport { 500, 4500 } accept; ip protocol esp accept; }", "chain forward { type filter hook forward priority 0; policy drop; }",
              "chain output { type filter hook output priority -150; policy drop;",
              f'meta skuid 0 oifname "eth0" ip daddr {ipaddress.IPv4Address(config["gateway_address"])} tcp dport {int(config.get("port", 443))} accept',
@@ -83,9 +120,12 @@ def protect(config, targets):
         if not addr.is_global or addr.is_multicast:
             raise ValueError()
         lines.append(f'meta skuid 12001 oifname "eth0" ip daddr {addr} tcp dport 443 accept')
-    for addr in targets:
-        lines.append(f'meta skuid 0 oifname \"snx-xfrm\" ip daddr {addr} tcp dport 22 accept')
-        lines.append(f'meta skuid 12002 oifname "snx-xfrm" ip daddr {addr} tcp dport 22 accept')
+    for interface in set(interfaces):
+        if interface not in ("snx-xfrm", "snx-tun"):
+            raise ValueError("invalid_interface")
+        for addr in targets:
+            for uid in (0, 12002):
+                lines.append(f'meta skuid {uid} oifname "{interface}" ip daddr {ipaddress.IPv4Address(addr)} tcp dport 22 accept')
     subprocess.run(["nft", "-f", "-"], input="\n".join(lines + ["}", "}",""]),
                    check=True, text=True, timeout=4)
 
@@ -154,8 +194,11 @@ async def authenticate(child, profile, local):
                     raise handoff.exception()
                 if not local and (root / "browser/crash").exists():
                     raise ValueError()
-                if (root / "tunnel_created").is_file() and Path("/sys/class/net/snx-xfrm").exists():
-                    return
+                if (root / "tunnel_created").is_file():
+                    transport, interface = selection(profile)
+                    if Path("/sys/class/net", interface).exists():
+                        (root / "transport").write_text(transport)
+                        return interface
                 await asyncio.sleep(.2)
         raise ValueError()
     except (ValueError, TimeoutError):
@@ -169,19 +212,37 @@ async def authenticate(child, profile, local):
             await asyncio.gather(handoff, return_exceptions=True)
 
 
+async def monitor(child, targets, interface, address, duration=None):
+    until = time.monotonic() + duration if duration is not None else None
+    while child.returncode is None and ready(targets, interface) and office_address(interface) == address:
+        (root / "healthy").touch()
+        if until is not None and time.monotonic() >= until:
+            return
+        await asyncio.sleep(1)
+    raise ValueError("tunnel_lost")
+
+
 async def run():
     config = json.loads((root / "policy").read_text())
     destinations = config.get("destinations", config["hosts"])
-    profile = Profile(config["gateway"], tuple(destinations) or (config["gateway"],), config.get("port", 443))
+    profile = Profile(config["gateway"], tuple(destinations) or (config["gateway"],), config.get("port", 443),
+                      config.get("tunnel_type", "ipsec"), config.get("transport_type"), config.get("ike_version"))
     targets = [str(ipaddress.IPv4Address(t)) for t in config["targets"]]
     if json.loads(Path("/etc/atlas/snx-linux.json").read_text()) != {"os_name": "Linux"}:
         raise ValueError()
     Path("/run/snx").mkdir()
     try:
-        protect(config, targets)
+        protect(config, targets, profile.interfaces().values())
     except (OSError, subprocess.SubprocessError):
         (root / "filter_failed").touch()
         raise
+    if not config["discovery"] and "snx-tun" in profile.interfaces().values():
+        try:
+            if not tun_available():
+                raise OSError("no_tun")
+        except OSError:
+            (root / "tun_unavailable").touch()
+            raise
     try:
         methods = await discover(profile)
     except CheckpointError as exc:
@@ -219,9 +280,9 @@ async def run():
     async with process(profile.command(config["login"]) + ["--no-dns=true"]) as child:
         try:
             if local:
-                await local.supervise(authenticate(child, profile, local))
+                interface = await local.supervise(authenticate(child, profile, local))
             else:
-                await authenticate(child, profile, None)
+                interface = await authenticate(child, profile, None)
         finally:
             if local:
                 local.close()
@@ -229,22 +290,39 @@ async def run():
         async with asyncio.timeout(20):
             while child.returncode is None:
                 try:
-                    if ready(targets):
+                    if ready(targets, interface):
+                        if profile.tunnel_type == "ipsec":
+                            if not (root / "ka_peer").is_file():
+                                await asyncio.sleep(.2)
+                                continue
+                            allow_keepalive(interface)
                         break
                 except (subprocess.SubprocessError, KeyError, IndexError):
                     pass
                 await asyncio.sleep(.4)
             if child.returncode is not None:
                 raise ValueError()
-        address = office_address()
+        address = office_address(interface)
         (root / "address").write_text(address)
-        await probe_target(targets[0], address)
-        if child.returncode is not None or not ready(targets) or office_address() != address:
+        await probe_target(targets[0], address, interface)
+        if child.returncode is not None or not ready(targets, interface) or office_address(interface) != address:
             raise ValueError()
-        (root / "validated").touch()
-        while child.returncode is None and ready(targets):
-            await asyncio.sleep(1)
-        raise ValueError()
+        try:
+            if config.get("stability_test"):
+                (root / "monitoring").touch()
+                await monitor(child, targets, interface, address, duration=600)
+                if profile.tunnel_type == "ipsec":
+                    reply = root / "ka_reply"
+                    if not reply.is_file() or time.time() - reply.stat().st_mtime > 60:
+                        (root / "keepalive_failed").touch()
+                        raise ValueError("keepalive_failed")
+                await probe_target(targets[0], address, interface)
+                if child.returncode is not None or not ready(targets, interface) or office_address(interface) != address:
+                    raise ValueError()
+            (root / "validated").touch()
+            await monitor(child, targets, interface, address)
+        finally:
+            (root / "healthy").unlink(missing_ok=True)
 
 
 async def main():

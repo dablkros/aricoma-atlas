@@ -15,7 +15,10 @@ if os.stat('/proc/self/ns/net').st_ino == os.stat('/proc/1/ns/net').st_ino:
     raise SystemExit('Refusing to modify the host network')
 sys.path.insert(0, str(Path('deployment/checkpoint').resolve()))
 sys.path.insert(0, str(Path('atlas/vpn').resolve()))
-from worker import protect
+import fcntl
+import select
+import struct
+from worker import protect, ready, tun_available
 
 def ip(*args):
     subprocess.run(['ip', *args], check=True)
@@ -52,7 +55,32 @@ with socket.socket() as v4, socket.socket(socket.AF_INET6) as v6:
     for address in ('192.0.2.10', '::1'):
         if not reachable(12002, address):
             raise SystemExit('Synthetic endpoint unavailable before filtering')
-    protect({'hosts': {}, 'gateway_address': '192.0.2.1'}, ['192.0.2.10'])
+    if not tun_available():
+        raise SystemExit('TUN unavailable')
+    with open('/dev/net/tun', 'r+b', buffering=0) as tun:
+        # TUNSETIFF with IFF_TUN | IFF_NO_PI in the disposable namespace.
+        fcntl.ioctl(tun, 0x400454ca, struct.pack('16sH22x', b'snx-tun', 0x1001))
+        ip('addr', 'add', '198.51.100.1/24', 'dev', 'snx-tun')
+        ip('link', 'set', 'snx-tun', 'up')
+        target = '198.51.100.10'
+        if not ready([target], 'snx-tun'):
+            raise SystemExit('Worker did not recognize the synthetic TUN route')
+        protect({'hosts': {}, 'gateway_address': '192.0.2.1'}, ['192.0.2.10', target], ('snx-tun',))
+        # No peer responds. Verify only the authorized collector SYN reaches TUN.
+        if reachable(12002, target):
+            raise SystemExit('Unexpected fixture connection')
+        observed = False
+        while select.select([tun], [], [], .1)[0]:
+            packet = tun.read(65535)
+            if packet[0] >> 4 == 4 and packet[9] == 6 and packet[16:20] == socket.inet_aton(target):
+                offset = 4 * (packet[0] & 15)
+                observed |= packet[offset+2:offset+4] == b'\x00\x16'
+        if not observed:
+            raise SystemExit('Collector UID did not reach TUN on TCP/22')
+    # Closing the descriptor removes the ephemeral interface.
+    if subprocess.run(
+            ['ip', 'link', 'show', 'dev', 'snx-tun'], capture_output=True).returncode == 0:
+        raise SystemExit('TUN cleanup failed')
     for uid in (12002, 12001):
         for address in ('192.0.2.10', '::1'):
             if reachable(uid, address):
@@ -60,4 +88,4 @@ with socket.socket() as v4, socket.socket(socket.AF_INET6) as v6:
 PY
 test "$before" = "$(ip -j route show table main)"
 test "$dns_before" = "$(sha256sum /etc/resolv.conf)"
-echo 'Synthetic IPv4/IPv6 fallback blocked. Host routes and resolver unchanged.'
+echo 'Collector SYN observed on TUN. Synthetic IPv4/IPv6 fallback blocked. Host routes and resolver unchanged.'

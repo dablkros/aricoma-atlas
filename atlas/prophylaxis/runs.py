@@ -48,6 +48,7 @@ from atlas.prophylaxis.cisco_raw import (
     site_artifact_name,
 )
 from atlas.prophylaxis.cisco_logs import enrich_cisco_log_results
+from automation.library import atlas_f5_tmsh as f5_tmsh
 from atlas.prophylaxis.checkpoint_raw import (
     CHECKPOINT_RAW_PLATFORMS,
     checkpoint_raw_commands,
@@ -530,7 +531,7 @@ class DeviceFactsRunService:
         platform_data = device.get("platform")
         platform = platform_data.get("slug") if isinstance(platform_data, dict) else None
         if platform not in (
-            CISCO_RAW_PLATFORMS | FORTIOS_RAW_PLATFORMS | CHECKPOINT_RAW_PLATFORMS
+            CISCO_RAW_PLATFORMS | FORTIOS_RAW_PLATFORMS | CHECKPOINT_RAW_PLATFORMS | {f5_tmsh.PLATFORM}
         ):
             return None
         if CheckId.FULL_COLLECTION.value in selected:
@@ -593,6 +594,7 @@ class DeviceFactsRunService:
         started_at = utc_now()
         device_id, name, management_ip, platform = self._identity(device)
         fortios = platform in FORTIOS_RAW_PLATFORMS
+        f5 = platform == f5_tmsh.PLATFORM
         checkpoint = platform in CHECKPOINT_RAW_PLATFORMS
         collection_profile = None
         if checkpoint:
@@ -603,17 +605,22 @@ class DeviceFactsRunService:
                     device_id, name, management_ip, platform, mode, "skipped", exc.code,
                 ),)
         collector_id = (
+            CollectorId.F5_RAW if f5 else
             CollectorId.FORTIOS_RAW if fortios else
             CollectorId.CHECKPOINT_RAW if checkpoint else CollectorId.CISCO_RAW
         )
-        command_specs = (
-            FORTIOS_FULL_COMMANDS
-            if mode == CheckId.FULL_COLLECTION.value
-            else FORTIOS_IDENTITY_COMMANDS
-        ) if fortios else (
-            checkpoint_raw_commands(collection_profile or "", mode)
-            if checkpoint else cisco_raw_commands(platform, mode)
-        )
+        if f5:
+            command_specs = f5_tmsh.PACKS[mode]
+        elif fortios:
+            command_specs = (
+                FORTIOS_FULL_COMMANDS
+                if mode == CheckId.FULL_COLLECTION.value
+                else FORTIOS_IDENTITY_COMMANDS
+            )
+        elif checkpoint:
+            command_specs = checkpoint_raw_commands(collection_profile or "", mode)
+        else:
+            command_specs = cisco_raw_commands(platform, mode)
         if checkpoint and not command_specs:
             return (self._check_error(
                 device_id, name, management_ip, platform, mode, "skipped",
@@ -750,7 +757,7 @@ class DeviceFactsRunService:
                         "command": command,
                         "started_at": utc_now().isoformat(),
                         "finished_at": utc_now().isoformat(),
-                        "message": "collector did not return a command result",
+                        "message": "not_executed" if f5 else "collector did not return a command result",
                         "failed": True,
                     }
                 classified = classify_command_record(
@@ -758,7 +765,9 @@ class DeviceFactsRunService:
                     max_output_bytes=self.raw_command_max_bytes,
                     platform=target.platform,
                 )
-                if checkpoint:
+                if f5:
+                    parsed = classified
+                elif checkpoint:
                     parsed = parse_checkpoint_command_output(
                         classified, profile=collection_profile or "", shell=shell or "gaia_clish",
                     )
@@ -814,6 +823,10 @@ class DeviceFactsRunService:
                 if result.status not in {"success", "truncated"}
             ]
             real_failures = counts["permission_denied"] + counts["timeout"] + counts["error"]
+            successful = counts["success"] + counts["truncated"]
+            if f5:
+                successful = counts["success"]
+                real_failures = len(command_results) - successful
             finished_at = utc_now()
             report.update({
                 "connection": {
@@ -822,10 +835,11 @@ class DeviceFactsRunService:
                     "status": "connected",
                 },
                 "collection": {
-                    "status": "completed_with_errors" if real_failures else "completed",
+                    "status": ("failed" if f5 and not successful else
+                               "completed_with_errors" if real_failures else "completed"),
                     "total_commands": len(command_results),
-                    "attempted": len(command_results),
-                    "successful": counts["success"] + counts["truncated"],
+                    "attempted": len(raw_commands) if f5 else len(command_results),
+                    "successful": successful,
                     "unsupported": counts["unsupported"],
                     "empty": counts["empty"],
                     "permission_denied": counts["permission_denied"],
@@ -840,24 +854,26 @@ class DeviceFactsRunService:
                 "finished_at": finished_at.isoformat(),
             })
             self._append_raw_device_report(report)
+            if f5 and not successful:
+                return (self._check_error(
+                    device_id, name, management_ip, platform, mode, "failed", "all_commands_failed",
+                ),)
             started = self._active_run_started_at or started_at
             artifact = site_artifact_name(
                 identity["tenant"]["slug"], identity["site"]["slug"], started,
             )
             outcome = EvaluationOutcome.WARNING if real_failures else EvaluationOutcome.PASS
+            vendor = "F5" if f5 else "FortiOS" if fortios else "Check Point" if checkpoint else "Cisco"
+            summary = f"{vendor} raw collection completed"
             values = DiagnosticValues(
                 outcome=outcome,
                 reason_code=("command_errors_present" if real_failures else None),
-                summary=(
-                    f"{'FortiOS' if fortios else 'Check Point' if checkpoint else 'Cisco'} raw collection completed with command-level errors"
-                    if real_failures
-                    else f"{'FortiOS' if fortios else 'Check Point' if checkpoint else 'Cisco'} raw collection completed"
-                ),
+                summary=summary + (" with command-level errors" if real_failures else ""),
                 metrics={
                     "mode": mode,
                     "connection_status": "connected",
                     "total_commands": len(command_results),
-                    "successful": counts["success"] + counts["truncated"],
+                    "successful": successful,
                     "unsupported": counts["unsupported"],
                     "failed": real_failures,
                     "report_artifact": artifact,

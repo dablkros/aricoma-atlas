@@ -253,6 +253,8 @@ def test_connection(
     service = getattr(request.app.state.dependencies, "vpn_test", None)
     if service is None:
         raise AtlasError(503, "vpn_worker_unavailable", "The isolated VPN worker is unavailable")
+    if body.stability_test and _translate(lambda: service.registry.get(connection_id)).driver != "checkpoint-snx":
+        raise AtlasError(422, "stability_unsupported", "The stability test requires Check Point.")
     logger.info(
         "vpn.connectivity_test_started",
         extra={
@@ -272,7 +274,7 @@ def test_connection(
     )
     if isinstance(result, InteractiveTestTarget):
         response.status_code = status.HTTP_202_ACCEPTED
-        return start_connectivity_test(request, result)
+        return start_connectivity_test(request, result, stability_test=body.stability_test)
     logger.info(
         "vpn.connectivity_test_finished",
         extra={
@@ -298,6 +300,8 @@ def start_mfa_test(
     service = getattr(request.app.state.dependencies, "vpn_test", None)
     if service is None:
         raise AtlasError(503, "vpn_worker_unavailable", "The isolated VPN worker is unavailable")
+    if body.stability_test:
+        raise AtlasError(422, "stability_unsupported", "The stability test requires Check Point.")
     return _test_translate(
         lambda: service.start_mfa(
             connection_id,

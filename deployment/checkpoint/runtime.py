@@ -22,6 +22,17 @@ class Limits:
     pids: int = 256
 
 
+def tun_preflight():
+    import os
+    import stat
+    try:
+        device = os.stat("/dev/net/tun", follow_symlinks=False)
+        if not stat.S_ISCHR(device.st_mode) or device.st_rdev != os.makedev(10, 200):
+            raise ValueError("tun_unavailable")
+    except OSError as exc:
+        raise ValueError("tun_unavailable") from exc
+
+
 class Runtime:
     def __init__(self, client=None, root=ROOT, limits=Limits()):
         if client is None:
@@ -62,6 +73,12 @@ class Runtime:
         image = self.client.images.get(IMAGES[role])
         name = f'atlas-{role}-{key}'
         network_name = f'atlas-vpn-{key}'
+        import json
+        policy = json.loads((folder / 'policy').read_text())
+        needs_tun = (role == 'worker' and not policy.get('discovery') and
+                     (policy.get('tunnel_type') == 'ssl' or policy.get('transport_type') in ('udp', 'tcpt', 'auto')))
+        if needs_tun:
+            tun_preflight()
         if role == 'worker':
             network = self.client.networks.create(
                 network_name, driver='bridge', check_duplicate=True,
@@ -75,8 +92,6 @@ class Runtime:
             if not self.owned(worker, key, 'worker') or worker.status != 'running':
                 raise ValueError('session_worker_unavailable')
             network_mode = f'container:{worker.id}'
-        import json
-        policy = json.loads((folder / 'policy').read_text())
         from docker.types import LogConfig, Ulimit
         kwargs = dict(
             name=name, detach=True, network_mode=network_mode,
@@ -92,6 +107,8 @@ class Runtime:
         )
         kwargs['labels'].update({'atlas.job_id': str(policy.get('job', 'discovery')), 'atlas.tenant_id': str(policy.get('tenant', ''))})
         if role == 'worker':
+            if needs_tun:
+                kwargs['devices'] = ['/dev/net/tun:/dev/net/tun:rw']
             # New XFRM links inherit these per-namespace defaults. /proc/sys stays read-only.
             kwargs.update(cap_add=['NET_ADMIN'], sysctls={
                 'net.ipv4.ip_forward': '0',

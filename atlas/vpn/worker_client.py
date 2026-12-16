@@ -236,7 +236,7 @@ class VPNConnectivityTestService:
         if connection.driver == "checkpoint-snx":
             if connection.administrative_status != "enabled":
                 raise VPNWorkerError("connection_disabled", 409)
-            if (connection.protocol != "ipsec" or connection.vendor != "checkpoint"
+            if (connection.protocol not in ("ipsec", "ssl-vpn") or connection.vendor != "checkpoint"
                     or connection.auth_method != "interactive_saml"):
                 raise VPNWorkerError("vpn_driver_not_testable", 409)
             if target_port != 22:

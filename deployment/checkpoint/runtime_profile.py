@@ -39,6 +39,11 @@ def load_profile(request):
                            row['driver'] != 'checkpoint-snx',
                            row['administrative_status'] != 'enabled')):
         raise ValueError('profile_not_authorized')
+    tunnel, transport, ike = row["tunnel_type"], row["transport_type"], row["ike_version"]
+    if not ((row["protocol"] == "ipsec" and tunnel == "ipsec"
+             and transport in ("udp", "auto", "kernel", "tcpt") and ike in ("auto", "1", "2"))
+            or (row["protocol"] == "ssl-vpn" and tunnel == "ssl" and transport is None and ike is None)):
+        raise ValueError("invalid_tunnel_options")
     from request import host
     login = row['checkpoint_login']
     import re
@@ -59,6 +64,7 @@ def load_profile(request):
     if prefixes and any(not any(ipaddress.ip_address(target) in prefix for prefix in prefixes) for target in request.targets):
         raise ValueError('target_outside_profile')
     return {'gateway': request.gateway, 'port': request.port, 'login': login,
+            'tunnel_type': tunnel, 'transport_type': transport, 'ike_version': ike,
             'browser': browser, 'destinations': list(dict.fromkeys([request.gateway, *domains])),
             'gateway_address': hosts[request.gateway], 'hosts': hosts,
             'targets': list(request.targets), 'discovery': False}

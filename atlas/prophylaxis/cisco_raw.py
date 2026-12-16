@@ -281,6 +281,22 @@ def classify_command_record(
     evidence = f"{message}\n{stdout if inspect_stdout else ''}".strip()
     common = dict(command=command, duration_ms=duration_ms,
                   started_at=started, finished_at=finished)
+    if platform == "f5-big-ip-tmos":
+        # Diagnostic text in certificates must not override transport status.
+        if message or record.get("failed"):
+            safe = {
+                "permission denied": ("permission_denied", "permission_denied"),
+                "command timeout": ("timeout", "command_timeout"),
+                "interactive_pagination": ("error", "interactive_pagination"),
+                "incomplete_output": ("error", "incomplete_output"),
+                "output_limit_exceeded": ("error", "output_limit_exceeded"),
+                "not_executed": ("error", "not_executed"),
+                "ssh_channel_failed": ("error", "ssh_channel_failed"),
+                "tmsh_error": ("error", "tmsh_error"),
+            }
+            status, code = safe.get(message, ("error", "command_execution_error"))
+            return CiscoRawCommandResult(**common, status=status, reason_code=code)
+        evidence = ""
     permission_pattern = _FORTIOS_PERMISSION if platform == "fortios" else _PERMISSION
     unsupported_pattern = _FORTIOS_UNSUPPORTED if platform == "fortios" else _UNSUPPORTED
     if permission_pattern.search(evidence):
@@ -291,7 +307,7 @@ def classify_command_record(
         return CiscoRawCommandResult(**common, status="unsupported", reason_code="unsupported_command")
     if record.get("failed") is True or message:
         return CiscoRawCommandResult(**common, status="error", reason_code="command_execution_error")
-    cleaned = _redact(_PROMPT_ONLY.sub("", stdout)).strip()
+    cleaned = _redact(stdout if platform == "f5-big-ip-tmos" else _PROMPT_ONLY.sub("", stdout)).strip()
     if not cleaned:
         return CiscoRawCommandResult(**common, status="empty", reason_code="empty_output")
     encoded = cleaned.encode("utf-8")

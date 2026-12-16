@@ -157,6 +157,18 @@ class VPNRegistryService:
             if key not in {"id", "created_at", "updated_at"}
         }
         merged.update(changes.model_dump(exclude_unset=True, mode="json"))
+        if merged["driver"] == "checkpoint-snx" and merged["auth_method"] == "interactive_saml":
+            if "tunnel_type" in changes.model_fields_set and "protocol" not in changes.model_fields_set:
+                merged["protocol"] = "ssl-vpn" if merged["tunnel_type"] == "ssl" else "ipsec"
+            elif "protocol" in changes.model_fields_set and "tunnel_type" not in changes.model_fields_set:
+                merged["tunnel_type"] = "ssl" if merged["protocol"] == "ssl-vpn" else "ipsec"
+            if merged["protocol"] == "ssl-vpn":
+                for field in ("transport_type", "ike_version"):
+                    if field not in changes.model_fields_set:
+                        merged[field] = None
+            elif any(field in changes.model_fields_set and merged[field] is None
+                     for field in ("transport_type", "ike_version", "tunnel_type")):
+                raise VPNRegistryError("connection_patch_invalid")
         if (merged["gateway_host"] != current["gateway_host"]
                 and "checkpoint_gateway_ipv4" not in changes.model_fields_set):
             merged["checkpoint_gateway_ipv4"] = None
@@ -272,6 +284,9 @@ class VPNRegistryService:
                     "management_vrf_id": connection.management_vrf_id,
                     "auth_method": connection.auth_method,
                     "checkpoint_browser": connection.checkpoint_browser,
+                    "tunnel_type": connection.tunnel_type,
+                    "transport_type": connection.transport_type,
+                    "ike_version": connection.ike_version,
                 }
                 for connection in connections.items
                 if connection.administrative_status != "disabled"

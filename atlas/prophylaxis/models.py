@@ -158,6 +158,7 @@ def expand_check_selection(
 
 class CollectorId(StrEnum):
     CISCO_RAW = "cisco_raw"
+    F5_RAW = "f5_raw"
     CHECKPOINT_RAW = "checkpoint_raw"
     IOS_IDENTITY = "ios_identity"
     IOS_RESOURCES = "ios_resources"

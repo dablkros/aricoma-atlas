@@ -472,6 +472,19 @@
             </div></div>
             <div class="inventory-fields">
               <div class="field-group">
+                <label for="vpn-import-tunnel">Tunnel type</label>
+                <select id="vpn-import-tunnel"><option value="ipsec">IPsec</option><option value="ssl">SSL</option></select>
+                <div class="field-group" id="vpn-import-ipsec">
+                  <label for="vpn-import-transport">IPsec transport</label>
+                  <select id="vpn-import-transport">
+                    <option value="udp">UDP – Userspace TUN</option>
+                    <option value="auto">Auto</option>
+                    <option value="kernel">Kernel – Linux XFRM</option>
+                    <option value="tcpt">TCPT</option>
+                  </select>
+                  <label for="vpn-import-ike">IKE version</label>
+                  <select id="vpn-import-ike"><option value="auto">Auto</option><option value="1">IKEv1</option><option value="2">IKEv2</option></select>
+                </div>
                 <label for="vpn-import-browser">Sign-in browser</label>
                 <select id="vpn-import-browser">
                   <option value="isolated">Isolated browser on Atlas</option>
@@ -833,9 +846,23 @@
           <div class="field-group"><label for="vpn-test-site">Assigned Site</label><select id="vpn-test-site" disabled><option value="">Select a VPN first</option></select></div>
           <div class="field-group"><label for="vpn-test-device">Proof device</label><select id="vpn-test-device" disabled><option value="">Select a Site first</option></select></div>
           <div class="field-group" id="vpn-test-browser-group" hidden>
+            <label for="vpn-test-tunnel-type">Tunnel type</label>
+                <select id="vpn-test-tunnel-type"><option value="ipsec">IPsec</option><option value="ssl">SSL</option></select>
+                <div class="field-group" id="vpn-test-ipsec">
+                  <label for="vpn-test-transport">IPsec transport</label>
+                  <select id="vpn-test-transport">
+                    <option value="udp">UDP – Userspace TUN</option>
+                    <option value="auto">Auto</option>
+                    <option value="kernel">Kernel – Linux XFRM</option>
+                    <option value="tcpt">TCPT</option>
+                  </select>
+                  <label for="vpn-test-ike">IKE version</label>
+                  <select id="vpn-test-ike"><option value="auto">Auto</option><option value="1">IKEv1</option><option value="2">IKEv2</option></select>
+                </div>
             <label for="vpn-test-browser">Sign-in browser</label>
             <select id="vpn-test-browser"><option value="isolated">Isolated browser on Atlas</option><option value="ssh">This browser via SSH</option></select>
-            <button type="button" class="button button-secondary" id="vpn-test-browser-save" disabled>Save browser for this profile</button>
+            <button type="button" class="button button-secondary" id="vpn-test-browser-save" disabled>Save VPN settings</button>
+            <label class="confirmation-row"><input type="checkbox" id="vpn-test-stability">Check stability for 10 minutes and repeat the TCP test</label>
             <small>Applies to tests and collection. Local sign-in requires a paired workstation or the manual atlas-vpn SSH profile.</small>
           </div>
           <div class="field-group"><label for="vpn-test-port">TCP port</label><input id="vpn-test-port" type="number" min="1" max="65535" value="22"><small id="vpn-test-port-help">Use a management port known to answer, for example SSH 22 or HTTPS 443.</small></div>

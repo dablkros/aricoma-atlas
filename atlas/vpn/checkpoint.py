@@ -43,9 +43,27 @@ class Profile:
     server: str
     destinations: tuple[str, ...]
     port: int = 443
+    tunnel_type: str = "ipsec"
+    transport_type: str | None = None
+    ike_version: str | None = None
+
+    def interfaces(self):
+        if self.tunnel_type == "ssl":
+            return {"ssl": "snx-tun"}
+        choices = {"kernel": "snx-xfrm", "udp": "snx-tun", "tcpt": "snx-tun"}
+        return choices if self.transport_type == "auto" else {self.transport_type: choices[self.transport_type]}
 
     def __post_init__(self):
         hostname(self.server)
+        if self.tunnel_type == "ipsec":
+            if self.transport_type is None:
+                object.__setattr__(self, "transport_type", "udp")
+            if self.ike_version is None:
+                object.__setattr__(self, "ike_version", "auto")
+            if self.transport_type not in ("auto", "kernel", "tcpt", "udp") or self.ike_version not in ("auto", "1", "2"):
+                raise CheckpointError("invalid_ipsec_options")
+        elif self.tunnel_type != "ssl" or self.transport_type is not None or self.ike_version is not None:
+            raise CheckpointError("invalid_tunnel")
         if type(self.port) is not int or not 1 <= self.port <= 65535:
             raise CheckpointError("invalid_port")
         if not isinstance(self.destinations, tuple) or not self.destinations:
@@ -60,7 +78,9 @@ class Profile:
         if login is not None:
             if not isinstance(login, str) or not re.fullmatch(LOGIN, login):
                 raise CheckpointError("invalid_login")
-            args.extend(["-o", login, "--tunnel-type", "ipsec", "--transport-type", "kernel"])
+            args.extend(["-o", login, "--tunnel-type", self.tunnel_type])
+            if self.tunnel_type == "ipsec":
+                args.extend(["--transport-type", self.transport_type, "--ike-version", self.ike_version])
         return args
 
     def validate_destination(self, url):

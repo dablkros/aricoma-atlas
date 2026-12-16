@@ -82,6 +82,9 @@ class VPNConnectionCreate(BaseModel):
     vendor: VPNVendor
     protocol: VPNProtocol
     driver: VPNDriver
+    tunnel_type: Literal["ipsec", "ssl"] | None = None
+    transport_type: Literal["auto", "kernel", "tcpt", "udp"] | None = None
+    ike_version: Literal["auto", "1", "2"] | None = None
     checkpoint_browser: Literal["isolated", "ssh"] = "isolated"
     checkpoint_gateway_ipv4: str | None = None
     checkpoint_login: str | None = Field(default=None, pattern=r"^vpn_[a-zA-Z0-9_-]{1,120}$")
@@ -112,9 +115,21 @@ class VPNConnectionCreate(BaseModel):
             if self.driver != "checkpoint-snx" or self.auth_method != "interactive_saml":
                 raise ValueError("Gateway IPv4 override requires Check Point SAML")
             public_gateway_ipv4(self.checkpoint_gateway_ipv4)
+        if self.driver == "checkpoint-snx" and self.auth_method == "interactive_saml":
+            expected_tunnel = {"ipsec": "ipsec", "ssl-vpn": "ssl"}.get(self.protocol)
+            if not expected_tunnel or self.tunnel_type not in (None, expected_tunnel):
+                raise ValueError("Check Point tunnel and protocol must match")
+            self.tunnel_type = expected_tunnel
+            if expected_tunnel == "ipsec":
+                self.transport_type = self.transport_type or "udp"
+                self.ike_version = self.ike_version or "auto"
+            elif self.transport_type is not None or self.ike_version is not None:
+                raise ValueError("SSL does not use IPsec options")
+        elif any(v is not None for v in (self.tunnel_type, self.transport_type, self.ike_version)):
+            raise ValueError("Transport settings require Check Point SAML")
         if self.protocol == "ipsec" or self.auth_method == "interactive_saml":
-            if (self.vendor, self.driver, self.protocol, self.auth_method) != (
-                "checkpoint", "checkpoint-snx", "ipsec", "interactive_saml"
+            if (self.vendor, self.driver, self.auth_method) != (
+                "checkpoint", "checkpoint-snx", "interactive_saml"
             ):
                 raise ValueError("Invalid Check Point profile")
             from atlas.vpn.checkpoint import CheckpointError, hostname
@@ -133,6 +148,9 @@ class VPNConnectionCreate(BaseModel):
 class VPNConnectionPatch(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
+    tunnel_type: Literal["ipsec", "ssl"] | None = None
+    transport_type: Literal["auto", "kernel", "tcpt", "udp"] | None = None
+    ike_version: Literal["auto", "1", "2"] | None = None
     checkpoint_browser: Literal["isolated", "ssh"] | None = None
 
     checkpoint_gateway_ipv4: str | None = None
@@ -189,6 +207,8 @@ class VPNValidationResult(BaseModel):
 class VPNConnectivityTestRequest(BaseModel):
     """Select one NetBox device as proof that the transient tunnel carries traffic."""
 
+    stability_test: bool = Field(default=False, strict=True)
+
     model_config = ConfigDict(extra="forbid")
 
     device_id: int = Field(gt=0)
@@ -203,6 +223,8 @@ class VPNConnectivityTestResult(BaseModel):
     target_port: int = Field(ge=1, le=65535)
     status: Literal["passed", "failed"]
     tunnel_established: bool
+    transport_type: Literal["kernel", "tcpt", "udp", "ssl"] | None = None
+    tunnel_interface: Literal["snx-tun", "snx-xfrm"] | None = None
     target_reachable: bool
     assigned_address: str | None = None
     disconnected: bool

@@ -789,7 +789,9 @@ def prepare_runtime(
         volumes.append(f"{inventory_config}:/run/atlas/inventory/config.yaml:ro")
     if selection.enabled("oxidized"):
         volumes.append(f"{inventory_directory}:/run/atlas/oxidized:rw")
-    if backend["ssh_strict_host_keys"]:
+    # F5 always verifies its peer, even on mixed deployments with legacy defaults.
+    mount_host_keys = known_hosts_file.is_file() and not known_hosts_file.is_symlink()
+    if mount_host_keys:
         volumes.append(
             f"{known_hosts_file}:/run/atlas/ssh/known_hosts:ro"
         )
@@ -961,6 +963,7 @@ def prepare_runtime(
                         "ATLAS_VPN_WORKER_TOKEN_FILE": "/run/secrets/atlas-vpn-worker-token",
                         "ATLAS_ANSIBLE_PROJECT_DIR": "/app/automation",
                         "ATLAS_ANSIBLE_JOB_TIMEOUT": str(backend["ansible_job_timeout"]),
+                        "ATLAS_PROPHYLAXIS_RAW_COMMAND_MAX_BYTES": environment["ATLAS_PROPHYLAXIS_RAW_COMMAND_MAX_BYTES"],
                         "ATLAS_SSH_KNOWN_HOSTS_FILE": "/run/atlas/ssh/known_hosts",
                         "ATLAS_SSH_STRICT_HOST_KEYS": str(backend["ssh_strict_host_keys"]).lower(),
                         "ATLAS_FORTIOS_VALIDATE_CERTS": str(backend["fortios_validate_certs"]).lower(),
@@ -970,7 +973,7 @@ def prepare_runtime(
                         f"{vpn_worker_token_file}:/run/secrets/atlas-vpn-worker-token:ro",
                         *(
                             [f"{known_hosts_file}:/run/atlas/ssh/known_hosts:ro"]
-                            if backend["ssh_strict_host_keys"] else []
+                            if mount_host_keys else []
                         ),
                     ],
                     "network_mode": "service:vpn-worker",

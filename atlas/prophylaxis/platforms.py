@@ -154,6 +154,18 @@ CBS_COLLECTOR_PREFERENCES = (
 )
 
 ANSIBLE_PLATFORMS = {
+    "f5-big-ip-tmos": AnsiblePlatformProfile(
+        slug="f5-big-ip-tmos",
+        transport="ssh",
+        default_port=22,
+        netbox_service_name=None,
+        ansible_connection="local",
+        ansible_network_os=None,
+        authentication="ssh",
+        collection="atlas.builtin",
+        module_family="atlas_f5_tmsh",
+        supported_collectors=frozenset({CollectorId.F5_RAW}),
+    ),
     "cisco-ios": AnsiblePlatformProfile(
         slug="cisco-ios",
         transport="ssh",

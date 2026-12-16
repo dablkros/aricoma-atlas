@@ -214,7 +214,7 @@ class Lifecycle(unittest.TestCase):
         with patch.dict(sys.modules, checkpoint=checkpoint):
             ready = runpy.run_path("deployment/checkpoint/worker.py")["ready"]
         from unittest.mock import Mock
-        link = json.dumps([dict(linkinfo={"info_kind":"xfrm","info_data":{"if_id":"0x2"}},
+        link = json.dumps([dict(ifname="snx-xfrm", flags=["UP"], linkinfo={"info_kind":"xfrm","info_data":{"if_id":"0x2"}},
                               addr_info=[{"family":"inet","scope":"global"}])])
         states = "src a dst b\n proto esp if_id 0x2\nsrc b dst a\n proto esp if_id 0x2"
         policy = "src a dst b\n dir out if_id 0x2\nsrc b dst a\n dir in if_id 0x2"
@@ -222,7 +222,7 @@ class Lifecycle(unittest.TestCase):
                                     (policy.split("src b")[0], "snx-xfrm", False)]:
             ready.__globals__["ip"] = Mock(side_effect=[link, states, direction,
                                                         json.dumps([dict(dev=dev)])])
-            self.assertEqual(ready(["192.0.2.1"]), ok)
+            self.assertEqual(ready(["192.0.2.1"], "snx-xfrm"), ok)
 
 
 class InteractiveConnectivityTests(unittest.TestCase):
@@ -292,6 +292,8 @@ class InteractiveConnectivityTests(unittest.TestCase):
 
         local = outcome == "ssh"
         if local:
+            self.body["stability_test"] = True
+        if local:
             changed = self.client.patch("/v1/vpn/connections/example", json={"checkpoint_browser": "ssh"})
             self.assertEqual(changed.status_code, 200, changed.text)
             self.assertEqual(changed.json()["checkpoint_browser"], "ssh")
@@ -316,7 +318,9 @@ class InteractiveConnectivityTests(unittest.TestCase):
                     self.assertEqual((self.root / "ssh").resolve(), (folder / "ssh").resolve())
                     with socket.socket(socket.AF_UNIX) as control_socket:
                         control_socket.bind(str(folder / "ssh/control"))
-                self.assertEqual(json.loads((folder / "policy").read_text())["targets"], ["192.168.1.10"])
+                policy_data = json.loads((folder / "policy").read_text())
+                self.assertEqual(policy_data["targets"], ["192.168.1.10"])
+                self.assertEqual(policy_data["stability_test"], local)
                 (folder / "filtered").touch()
             elif role == "browser":
                 self.assertEqual(network, "container:" + "a" * 64)
@@ -406,7 +410,11 @@ class InteractiveConnectivityTests(unittest.TestCase):
             (folder / "deadline").write_text("1")
         else:
             (folder / "authenticated").touch()
+            (folder / "transport").write_text("udp")
             (folder / "address").write_text("192.0.2.15")
+            if local:
+                (folder / "monitoring").touch()
+                self.assertEqual(wait_for("STABILITY_CHECK")["tunnel_interface"], "snx-tun")
             if outcome == "target":
                 (folder / "target_failed").touch()
                 (folder / "failed").touch()
@@ -435,6 +443,8 @@ class InteractiveConnectivityTests(unittest.TestCase):
         self.assertTrue(result["target_reachable"])
         self.assertEqual(result["target_ip"], "192.168.1.10")
         self.assertEqual(result["assigned_address"], "192.0.2.15")
+        self.assertEqual(result["transport_type"], "udp")
+        self.assertEqual(result["tunnel_interface"], "snx-tun")
 
     def test_ssh_lease_skips_chromium_and_revokes_socket_alias(self):
         result = self.exercise("ssh")
@@ -462,6 +472,65 @@ class InteractiveConnectivityTests(unittest.TestCase):
 
 
 class WorkerProbeTests(unittest.IsolatedAsyncioTestCase):
+    def test_tun_selection_route_and_firewall(self):
+        import json
+        import runpy
+        import sys
+        from unittest.mock import Mock
+        from atlas.vpn import checkpoint
+        with patch.dict(sys.modules, checkpoint=checkpoint):
+            module = runpy.run_path("deployment/checkpoint/worker.py")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            env = module["ready"].__globals__
+            env.update(root=root, subprocess=Mock())
+            profile = checkpoint.Profile("vpn.example.org", ("id.example.org",), transport_type="auto")
+            for mode in ("udp", "tcpt", "kernel"):
+                (root / "esp_transport").write_text(mode)
+                self.assertEqual(module["selection"](profile), (mode, "snx-xfrm" if mode == "kernel" else "snx-tun"))
+            with self.assertRaises(ValueError):
+                module["selection"](checkpoint.Profile("vpn.example.org", ("id.example.org",)))
+            link = dict(ifname="snx-tun", flags=["UP"], linkinfo={"info_kind": "tun", "info_data": {"type": "tun"}},
+                        addr_info=[{"family": "inet", "scope": "global", "local": "192.0.2.2"}])
+            for route in ("snx-tun", "eth0"):
+                env["ip"] = Mock(side_effect=[json.dumps([link]), json.dumps([dict(dev=route)])])
+                self.assertEqual(module["ready"](["192.0.2.10"], "snx-tun"), route == "snx-tun")
+            link["flags"] = []
+            env["ip"] = Mock(return_value=json.dumps([link]))
+            self.assertFalse(module["ready"](["192.0.2.10"], "snx-tun"))
+            module["protect"]({"gateway_address":"192.0.2.1","hosts":{}}, ["192.0.2.10"], ["snx-tun"])
+            nft = env["subprocess"].run.call_args.kwargs["input"]
+            rules = [line for line in nft.splitlines() if "skuid 12002" in line]
+            self.assertEqual(rules, ['meta skuid 12002 oifname "snx-tun" ip daddr 192.0.2.10 tcp dport 22 accept'])
+            (root / "ka_peer").write_text("192.0.2.1")
+            module["allow_keepalive"]("snx-tun")
+            rule = env["subprocess"].run.call_args.kwargs["input"]
+            self.assertIn('skuid 0 oifname "snx-tun" ip daddr 192.0.2.1 udp dport 18234', rule)
+
+    async def test_stability_monitor_stops_on_route_loss_or_client_exit(self):
+        import runpy
+        import sys
+        from unittest.mock import AsyncMock, Mock
+        from atlas.vpn import checkpoint
+        with patch.dict(sys.modules, checkpoint=checkpoint):
+            monitor = runpy.run_path("deployment/checkpoint/worker.py")["monitor"]
+        with tempfile.TemporaryDirectory() as directory:
+            child = SimpleNamespace(returncode=None)
+            env = monitor.__globals__
+            env.update(root=Path(directory), ready=Mock(return_value=True), office_address=lambda dev: "192.0.2.2",
+                       time=SimpleNamespace(monotonic=Mock(side_effect=[0, 0, 599, 600])),
+                       asyncio=SimpleNamespace(sleep=AsyncMock()))
+            args = (child, ["192.0.2.1"], "snx-tun", "192.0.2.2")
+            await monitor(*args, duration=600)
+            self.assertEqual(env["asyncio"].sleep.await_count, 2)
+            env["ready"].return_value = False
+            with self.assertRaisesRegex(ValueError, "tunnel_lost"):
+                await monitor(*args)
+            child.returncode = 1
+            env["ready"].return_value = True
+            with self.assertRaisesRegex(ValueError, "tunnel_lost"):
+                await monitor(*args)
+
     def test_worker_progress_precedes_ssh_connection(self):
         import runpy
         import sys
@@ -543,11 +612,13 @@ class WorkerProbeTests(unittest.IsolatedAsyncioTestCase):
         fake_socket.socket.return_value.__exit__ = Mock(return_value=False)
         probe.__globals__["socket"] = fake_socket
         with patch.object(asyncio.get_running_loop(), "sock_connect", new_callable=AsyncMock) as connect:
-            await probe("192.0.2.4", "192.0.2.5")
+            await probe("192.0.2.4", "192.0.2.5", "snx-xfrm")
             endpoint.setsockopt.assert_called_once_with(fake_socket.SOL_SOCKET, 25, b"snx-xfrm\0")
             endpoint.bind.assert_called_once_with(("192.0.2.5", 0))
             connect.assert_awaited_once_with(endpoint, ("192.0.2.4", 22))
+            await probe("192.0.2.4", "192.0.2.5", "snx-tun")
+            endpoint.setsockopt.assert_called_with(fake_socket.SOL_SOCKET, 25, b"snx-tun\0")
             endpoint.setsockopt.side_effect = OSError("no XFRM device")
             with self.assertRaises(OSError):
-                await probe("192.0.2.4", "192.0.2.5")
-            self.assertEqual(connect.await_count, 1)
+                await probe("192.0.2.4", "192.0.2.5", "snx-xfrm")
+            self.assertEqual(connect.await_count, 2)

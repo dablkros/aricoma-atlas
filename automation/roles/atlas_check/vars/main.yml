@@ -1,6 +1,8 @@
 ---
 atlas_transport_files:
   ssh:
+    f5_raw:
+      f5-big-ip-tmos: raw/f5.yml
     checkpoint_raw:
       checkpoint-gaia: raw/checkpoint.yml
     cisco_raw:

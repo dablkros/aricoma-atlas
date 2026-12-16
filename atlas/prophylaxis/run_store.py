@@ -9,6 +9,7 @@ import threading
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from atlas.prophylaxis.f5_raw import f5_export
 from atlas.prophylaxis.formatting import format_uptime_seconds
 from atlas.prophylaxis.models import (
     CheckId,
@@ -228,6 +229,16 @@ class FileRunStore:
                     sites / name,
                     json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
                 )
+                export = f5_export(payload)
+                if export:
+                    raw_dir = directory / "raw_cli"
+                    if raw_dir.is_symlink():
+                        raise RunStoreError()
+                    raw_dir.mkdir(mode=0o700, exist_ok=True)
+                    self._atomic_write(
+                        raw_dir / name,
+                        json.dumps(export, indent=2, ensure_ascii=False) + "\n",
+                    )
                 artifacts.append(ProphylaxisRawReport(
                     tenant=tenant_slug,
                     site=site_slug,
@@ -286,14 +297,17 @@ class FileRunStore:
             runs.append(self.get(run_id))
         return tuple(runs)
 
-    def site_report_path(self, run_id: UUID, artifact: str) -> Path:
+    def site_report_path(self, run_id: UUID, artifact: str, *, f5: bool = False) -> Path:
         if not self.REPORT_ARTIFACT_NAME.fullmatch(artifact):
             raise RunNotFoundError()
         run = self.get(run_id)
         if artifact not in {item.artifact for item in run.raw_reports}:
             raise RunNotFoundError()
         with self._lock:
-            path = self._directory(run_id) / "sites" / artifact
+            folder = self._directory(run_id) / ("raw_cli" if f5 else "sites")
+            if folder.is_symlink():
+                raise RunNotFoundError()
+            path = folder / artifact
             try:
                 if path.is_symlink() or not path.is_file():
                     raise RunNotFoundError()

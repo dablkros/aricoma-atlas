@@ -234,6 +234,11 @@ const elements = {
   vpnTestSite: document.querySelector("#vpn-test-site"),
   vpnTestDevice: document.querySelector("#vpn-test-device"),
   vpnTestPort: document.querySelector("#vpn-test-port"),
+  vpnTestTunnelType: document.querySelector("#vpn-test-tunnel-type"),
+  vpnTestStability: document.querySelector("#vpn-test-stability"),
+  vpnTestTransport: document.querySelector("#vpn-test-transport"),
+  vpnTestIKE: document.querySelector("#vpn-test-ike"),
+  vpnTestIPsec: document.querySelector("#vpn-test-ipsec"),
   vpnTestBrowserGroup: document.querySelector("#vpn-test-browser-group"),
   vpnTestBrowser: document.querySelector("#vpn-test-browser"),
   vpnTestBrowserSave: document.querySelector("#vpn-test-browser-save"),
@@ -3150,6 +3155,10 @@ const vpnImport = {
   port: document.querySelector('#vpn-import-port'),
   login: document.querySelector('#vpn-import-login'),
   saml: document.querySelector('#vpn-import-saml'),
+  tunnel: document.querySelector('#vpn-import-tunnel'),
+  transport: document.querySelector('#vpn-import-transport'),
+  ike: document.querySelector('#vpn-import-ike'),
+  ipsec: document.querySelector('#vpn-import-ipsec'),
   browser: document.querySelector('#vpn-import-browser'),
   provider: document.querySelector('#vpn-import-provider'),
   authHosts: document.querySelector('#vpn-import-auth-hosts'),
@@ -3406,7 +3415,10 @@ function vpnImportPayload() {
       checkpoint_browser: vpnImport.browser.value,
       checkpoint_login: vpnImport.method.value || null,
       checkpoint_auth_hosts: [...new Set([...(vpnImport.provider.value === 'entra' ? ['login.microsoftonline.com', 'aadcdn.msauth.net', 'aadcdn.msftauth.net'] : []), ...vpnImport.authHosts.value.toLowerCase().split(/[\s,]+/).filter(Boolean)])],
-      ...connection, driver: 'checkpoint-snx', vendor: 'checkpoint', protocol: 'ipsec',
+      ...connection, driver: 'checkpoint-snx', vendor: 'checkpoint',
+      tunnel_type: vpnImport.tunnel.value,
+      protocol: vpnImport.tunnel.value === 'ssl' ? 'ssl-vpn' : 'ipsec',
+      ...(vpnImport.tunnel.value === 'ssl' ? {} : {transport_type: vpnImport.transport.value, ike_version: vpnImport.ike.value}),
       auth_method: 'interactive_saml', administrative_status: 'enabled',
       gateway_host: vpnImport.gateway.value.trim().toLowerCase(), gateway_port: Number(vpnImport.port.value),
       secret_ref: 'vpn/connections/' + connection.connection_id,
@@ -3473,7 +3485,7 @@ async function planVPNImport() {
     const body = vpnImportPayload();
     vpnImport.plan = {apply_allowed: true, connection: body};
     vpnImport.review.textContent = [
-      body.name + ' (' + body.connection_id + ')', 'Check Point IPsec',
+      body.name + ' (' + body.connection_id + ')', body.tunnel_type === 'ssl' ? 'Check Point SSL' : 'Check Point IPsec · ' + body.transport_type.toUpperCase() + ' · IKE ' + body.ike_version,
       vpnImport.tenant.selectedOptions[0].label, vpnImport.vrf.selectedOptions[0].label,
       body.gateway_host + ':' + body.gateway_port,
       body.checkpoint_gateway_ipv4 ? 'Manual IPv4 ' + body.checkpoint_gateway_ipv4 : 'Automatic DNS',
@@ -3612,6 +3624,10 @@ async function vpnImportFormatChanged() {
   }
   vpnImport.port.removeAttribute('aria-invalid');
   vpnImport.port.value = '443';
+  vpnImport.tunnel.value = 'ipsec';
+  vpnImport.transport.value = 'udp';
+  vpnImport.ike.value = 'auto';
+  vpnImport.ipsec.hidden = false;
   vpnImport.browser.value = 'isolated';
   vpnImport.provider.value = 'entra';
   vpnImport.authHosts.value = '';
@@ -3635,7 +3651,8 @@ async function vpnImportFormatChanged() {
     vpnImportMessage('Could not check Check Point availability.', true);
   } finally { setVPNImportBusy(); }
 }
-for (const field of [vpnImport.browser, vpnImport.provider, vpnImport.authHosts]) {
+vpnImport.tunnel.addEventListener('change', () => { vpnImport.ipsec.hidden = vpnImport.tunnel.value === 'ssl'; });
+for (const field of [vpnImport.tunnel, vpnImport.transport, vpnImport.ike, vpnImport.browser, vpnImport.provider, vpnImport.authHosts]) {
   const changed = () => {
     field.removeAttribute('aria-invalid');
     resetVPNImportPlan();
@@ -3784,8 +3801,8 @@ function renderVPNConnectivityResult(result) {
   elements.vpnTestStatus.className = `status-pill ${result.status === "passed" ? "status-pill-healthy" : "status-pill-unhealthy"}`;
   elements.vpnTestResultTitle.textContent = result.status === "passed" ? "VPN is working" : "VPN test failed";
   elements.vpnTestTunnel.textContent = result.tunnel_established
-    ? (checkpointTestSelected() ? "IPsec and XFRM route verified" : "IKE and CHILD SA established")
-    : "Not established";
+    ? (checkpointTestSelected() ? [result.transport_type?.toUpperCase(), result.tunnel_interface, "Route verified"].filter(Boolean).join(" · ") : "IKE and CHILD SA established")
+    : [result.transport_type?.toUpperCase(), result.tunnel_interface, "Not established"].filter(Boolean).join(" · ");
   elements.vpnTestTarget.textContent = result.target_reachable
     ? `${result.target_ip}:${result.target_port} reachable`
     : result.tunnel_established
@@ -3883,25 +3900,42 @@ function selectedVPNProfile() {
   return state.vpnTestOptions?.connections?.find(item => item.connection_id === elements.vpnTestConnection.value);
 }
 
-elements.vpnTestBrowser.addEventListener("change", () => {
+function vpnSettingsChanges(profile) {
+  const changes = {};
+  const tunnel = elements.vpnTestTunnelType.value;
+  if ((profile.checkpoint_browser || "isolated") !== elements.vpnTestBrowser.value)
+    changes.checkpoint_browser = elements.vpnTestBrowser.value;
+  if ((profile.tunnel_type || "ipsec") !== tunnel) changes.tunnel_type = tunnel;
+  if (tunnel === "ipsec") {
+    if (changes.tunnel_type || (profile.transport_type || "kernel") !== elements.vpnTestTransport.value)
+      changes.transport_type = elements.vpnTestTransport.value;
+    if (changes.tunnel_type || (profile.ike_version || "auto") !== elements.vpnTestIKE.value)
+      changes.ike_version = elements.vpnTestIKE.value;
+  }
+  return changes;
+}
+for (const input of [elements.vpnTestTunnelType, elements.vpnTestTransport, elements.vpnTestIKE, elements.vpnTestBrowser])
+input.addEventListener("change", () => {
+  elements.vpnTestIPsec.hidden = elements.vpnTestTunnelType.value === "ssl";
   resetVPNTestResult();
   updateVPNTestRun();
 });
 elements.vpnTestBrowserSave.addEventListener("click", async () => {
   const profile = selectedVPNProfile();
   if (!checkpointTestSelected() || state.vpnTestBusy || elements.vpnTestBrowserSave.disabled) return;
-  const mode = elements.vpnTestBrowser.value;
+  const changes = vpnSettingsChanges(profile);
   state.vpnTestBusy = true;
   updateVPNTestRun();
-  const inputs = [elements.vpnTestBrowser, elements.vpnTestConnection, elements.vpnTestTenant];
+  const inputs = [elements.vpnTestTunnelType, elements.vpnTestTransport, elements.vpnTestIKE, elements.vpnTestBrowser, elements.vpnTestConnection, elements.vpnTestTenant];
   for (const field of inputs) field.disabled = true;
   try {
     await apiRequest('/api/v1/vpn/connections/' + encodeURIComponent(profile.connection_id),
-      {method:'PATCH', headers:operatorHeaders(), body:{checkpoint_browser:mode}});
-    profile.checkpoint_browser = mode;
-    elements.vpnTestMessage.textContent = "Sign-in browser saved for tests and collection.";
+      {method:'PATCH', headers:operatorHeaders(), body:changes});
+    Object.assign(profile, changes);
+    if (changes.tunnel_type === "ssl") profile.transport_type = profile.ike_version = null;
+    elements.vpnTestMessage.textContent = "VPN settings saved for tests and collection.";
   } catch (error) {
-    elements.vpnTestMessage.textContent = error.safeMessage || "Could not save the sign-in browser.";
+    elements.vpnTestMessage.textContent = error.safeMessage || "Could not save the VPN settings.";
   } finally {
     for (const field of inputs) field.disabled = false;
     state.vpnTestBusy = false;
@@ -3911,7 +3945,7 @@ elements.vpnTestBrowserSave.addEventListener("click", async () => {
 
 function updateVPNTestRun() {
   const changed = checkpointTestSelected() &&
-    (selectedVPNProfile()?.checkpoint_browser || "isolated") !== elements.vpnTestBrowser.value;
+    Object.keys(vpnSettingsChanges(selectedVPNProfile())).length > 0;
   elements.vpnTestBrowserSave.disabled = !changed || state.vpnTestBusy;
   const port = Number(elements.vpnTestPort.value);
   elements.vpnTestRun.disabled = state.vpnTestBusy || changed
@@ -3935,6 +3969,12 @@ function renderVPNTestSites() {
   const connectionId = elements.vpnTestConnection.value;
   const checkpoint = checkpointTestSelected();
   elements.vpnTestBrowserGroup.hidden = !checkpoint;
+  elements.vpnTestStability.checked = false;
+  const profile = selectedVPNProfile();
+  elements.vpnTestTunnelType.value = profile?.tunnel_type || "ipsec";
+  elements.vpnTestIPsec.hidden = elements.vpnTestTunnelType.value === "ssl";
+  elements.vpnTestTransport.value = profile?.transport_type || (profile?.tunnel_type === "ssl" ? "udp" : "kernel");
+  elements.vpnTestIKE.value = profile?.ike_version || "auto";
   elements.vpnTestBrowser.value = selectedVPNProfile()?.checkpoint_browser || "isolated";
   if (checkpoint) elements.vpnTestPort.value = "22";
   elements.vpnTestPort.disabled = Boolean(checkpoint);
@@ -4026,7 +4066,8 @@ function checkpointTestProgress(phase, cancel) {
     SSH_AUTHENTICATING: "Finish sign-in and MFA in your browser",
     AUTH_REQUIRED: "Waiting for Microsoft Entra ID",
     AUTHENTICATING: "Complete sign-in and approve MFA",
-    VALIDATING_TUNNEL: "Checking IPsec, Office Mode and the device route",
+    VALIDATING_TUNNEL: elements.vpnTestTunnelType.value === "ssl" ? "Checking SSL tunnel and device route" : "Checking IPsec, Office Mode and the device route",
+    STABILITY_CHECK: "Monitoring the tunnel for 10 minutes. Keep this tab open.",
     CHECKING_TARGET: "Checking TCP port 22",
     TESTED: "Device reached",
     FAILED: "Test failed",
@@ -4057,7 +4098,8 @@ async function runVPNTest() {
   const usesMfa = mfaMode !== "none";
   const checkpoint = checkpointTestSelected();
   const inputs = [elements.vpnTestTenant, elements.vpnTestConnection, elements.vpnTestSite,
-                  elements.vpnTestDevice, elements.vpnTestPort, elements.vpnTestBrowser];
+                  elements.vpnTestDevice, elements.vpnTestPort, elements.vpnTestBrowser, elements.vpnTestStability,
+                  elements.vpnTestTunnelType, elements.vpnTestTransport, elements.vpnTestIKE];
   const disabled = inputs.map(input => input.disabled);
   for (const input of inputs) input.disabled = true;
   elements.vpnTestActivityTitle.textContent = usesMfa
@@ -4093,6 +4135,7 @@ async function runVPNTest() {
     const requestBody = {
       device_id: Number(elements.vpnTestDevice.value),
       target_port: Number(elements.vpnTestPort.value),
+      ...(checkpoint && elements.vpnTestStability.checked ? {stability_test: true} : {}),
     };
     let result = usesMfa
       ? await runInteractiveMFATest(connectionId, requestBody)

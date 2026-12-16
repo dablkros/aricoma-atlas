@@ -27,6 +27,8 @@ class RuntimeManagerTests(unittest.TestCase):
             with store.database() as db:
                 db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_login")
                 db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_auth_hosts")
+                for col in ("transport_type", "tunnel_type", "ike_version"):
+                    db.execute(f"ALTER TABLE vpn_connections DROP COLUMN {col}")
                 db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_browser")
                 db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_gateway_ipv4")
                 db.execute("DELETE FROM vpn_registry_migrations WHERE version>=2")
@@ -40,7 +42,7 @@ class RuntimeManagerTests(unittest.TestCase):
                 db.execute("DROP TRIGGER refuse")
             db.close()
             with store.database() as db:
-                self.assertEqual(db.execute("SELECT max(version) FROM vpn_registry_migrations").fetchone()[0], 4)
+                self.assertEqual(db.execute("SELECT max(version) FROM vpn_registry_migrations").fetchone()[0], 5)
 
     def test_api_rejects_docker_fields_and_ambiguous_operations(self):
         Request = module('request').Request
@@ -108,6 +110,7 @@ class RuntimeManagerTests(unittest.TestCase):
                 else:
                     self.assertNotIn('sysctls', options)
                     self.assertNotIn('cap_add', options)
+                    self.assertNotIn('devices', options)
                     self.assertEqual(options['network_mode'], 'container:' + worker.id)
                     self.assertNotIn('docker.sock', str(options))
             self.assertEqual(client.containers.create.return_value.start.call_count, 3)
@@ -115,6 +118,41 @@ class RuntimeManagerTests(unittest.TestCase):
             worker.attrs['Config']['Labels'][runtime.SESSION] = 'c' * 32
             with self.assertRaises(ValueError):
                 manager.launch('collector', key)
+
+    def test_tun_rejects_regular_file_and_missing_device(self):
+        runtime = module("runtime")
+        with patch("os.stat", side_effect=FileNotFoundError):
+            with self.assertRaisesRegex(ValueError, "tun_unavailable"):
+                runtime.tun_preflight()
+        with patch("os.stat", return_value=Mock(st_mode=0o100600)):
+            with self.assertRaisesRegex(ValueError, "tun_unavailable"):
+                runtime.tun_preflight()
+
+    def test_tun_preflight_and_mapping(self):
+        runtime = module("runtime")
+        key = "a" * 32
+        client = Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / key
+            folder.mkdir()
+            policy = dict(gateway="vpn.example.org", gateway_address="8.8.8.8", transport_type="udp")
+            (folder / "policy").write_text(json.dumps(policy))
+            manager = runtime.Runtime(client, Path(directory))
+            with patch.object(runtime, "tun_preflight", side_effect=ValueError("tun_unavailable")):
+                with self.assertRaisesRegex(ValueError, "tun_unavailable"):
+                    manager.launch("worker", key)
+            client.networks.create.assert_not_called()
+            for tunnel, mode, needed in (("ipsec", "udp", True), ("ipsec", "auto", True),
+                                         ("ipsec", "tcpt", True), ("ssl", None, True), ("ipsec", "kernel", False)):
+                (folder / "policy").write_text(json.dumps(dict(policy, tunnel_type=tunnel, transport_type=mode)))
+                with patch.object(runtime, "tun_preflight") as preflight:
+                    manager.launch("worker", key)
+                    self.assertEqual(preflight.called, needed)
+                opts = client.containers.create.call_args.kwargs
+                self.assertEqual(opts.get("devices", []), ["/dev/net/tun:/dev/net/tun:rw"] if needed else [])
+                self.assertEqual(opts["cap_add"], ["NET_ADMIN"])
+                self.assertEqual(opts["network_mode"], client.networks.create.return_value.id)
+                self.assertNotIn("privileged", opts)
 
     def test_missing_image_cannot_trigger_pull(self):
         from docker.errors import ImageNotFound
@@ -160,15 +198,16 @@ class RuntimeManagerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'registry.sqlite3'
             with sqlite3.connect(path) as db:
-                db.execute('CREATE TABLE vpn_connections (connection_id, tenant_id, gateway_host, gateway_port, driver, administrative_status, checkpoint_login, checkpoint_auth_hosts, allowed_prefixes_json, checkpoint_gateway_ipv4, checkpoint_browser)')
-                db.execute('INSERT INTO vpn_connections VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                db.execute('CREATE TABLE vpn_connections (connection_id, tenant_id, gateway_host, gateway_port, driver, administrative_status, checkpoint_login, checkpoint_auth_hosts, allowed_prefixes_json, checkpoint_gateway_ipv4, checkpoint_browser, protocol, tunnel_type, transport_type, ike_version)')
+                db.execute('INSERT INTO vpn_connections VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                            ('example', 1, 'vpn.example.org', 443, 'checkpoint-snx', 'enabled',
-                            'vpn_saml', '["login.example.org"]', '["10.20.0.0/16"]', None, 'isolated'))
+                            'vpn_saml', '["login.example.org"]', '["10.20.0.0/16"]', None, 'isolated', 'ipsec', 'ipsec', 'udp', 'auto'))
             raw = dict(profile='example', tenant=1, admin='admin', gateway='vpn.example.org',
                        port=443, targets=['10.20.1.1'], job='job-1')
             with patch.object(profile, 'REGISTRY', path), patch.object(profile, 'addresses', return_value='8.8.8.8'), patch.dict(sys.modules, {'request': request_module}):
                 saved = profile.load_profile(request_module.Request.parse(raw))
                 self.assertEqual(saved['login'], 'vpn_saml')
+                self.assertEqual(saved['transport_type'], 'udp')
                 self.assertEqual(set(saved['hosts']), {'vpn.example.org', 'login.example.org'})
                 with sqlite3.connect(path) as db:
                     db.execute("UPDATE vpn_connections SET checkpoint_browser = 'ssh'")

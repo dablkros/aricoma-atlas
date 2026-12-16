@@ -166,12 +166,14 @@ class VPNRegistryTests(unittest.TestCase):
             versions = database.execute(
                 "SELECT version FROM vpn_registry_migrations ORDER BY version"
             ).fetchall()
-        self.assertEqual(versions, [(1,), (2,), (3,), (4,)])
+        self.assertEqual(versions, [(1,), (2,), (3,), (4,), (5,)])
 
     def test_v2_upgrade_preserves_existing_connection_on_dns(self):
         record = self.service.create(self.connection())
         with self.store.database() as db:
             db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_gateway_ipv4")
+            for col in ("transport_type", "tunnel_type", "ike_version"):
+                db.execute(f"ALTER TABLE vpn_connections DROP COLUMN {col}")
             db.execute("ALTER TABLE vpn_connections DROP COLUMN checkpoint_browser")
             db.execute("DELETE FROM vpn_registry_migrations WHERE version>=3")
         migrated = self.service.get(record.connection_id)
@@ -179,6 +181,31 @@ class VPNRegistryTests(unittest.TestCase):
         self.assertEqual(migrated.gateway_host, record.gateway_host)
         self.assertIsNone(migrated.checkpoint_gateway_ipv4)
         self.assertEqual(migrated.checkpoint_browser, "isolated")
+
+    def test_transport_migration_and_profile_edits(self):
+        fields = self.connection().model_dump()
+        fields.update(vendor="checkpoint", protocol="ipsec", driver="checkpoint-snx",
+                      auth_method="interactive_saml", checkpoint_login="vpn_example")
+        record = self.service.create(VPNConnectionCreate(**fields))
+        cid = record.connection_id
+        self.assertEqual((record.tunnel_type, record.transport_type, record.ike_version), ("ipsec", "udp", "auto"))
+        with self.store.database() as db:
+            for column in ("tunnel_type", "transport_type", "ike_version"):
+                db.execute(f"ALTER TABLE vpn_connections DROP COLUMN {column}")
+            db.execute("DELETE FROM vpn_registry_migrations WHERE version=5")
+        self.assertEqual(self.service.get(cid).transport_type, "kernel")
+        for mode in ("kernel", "udp", "auto", "tcpt"):
+            self.service.patch(cid, VPNConnectionPatch(transport_type=mode, ike_version="2"))
+            saved = self.service.patch(cid, VPNConnectionPatch(name="Same transport"))
+            self.assertEqual((saved.transport_type, saved.ike_version), (mode, "2"))
+        ssl = self.service.patch(cid, VPNConnectionPatch(tunnel_type="ssl"))
+        self.assertEqual((ssl.protocol, ssl.transport_type, ssl.ike_version), ("ssl-vpn", None, None))
+        with self.assertRaises(VPNRegistryError):
+            self.service.patch(cid, VPNConnectionPatch(transport_type="udp"))
+        with self.assertRaises(ValidationError):
+            VPNConnectionPatch(transport_type="unknown")
+        with self.assertRaises(ValidationError):
+            VPNConnectionCreate(**dict(self.connection().model_dump(), transport_type="udp"))
 
     def test_gateway_override_is_checkpoint_only_and_bound_to_hostname(self):
         fields = self.connection().model_dump()

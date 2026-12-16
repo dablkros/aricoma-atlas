@@ -99,6 +99,7 @@ def build_dependency_services(settings: Settings) -> DependencyServices:
         connect_timeout=settings.ssh_connect_timeout,
         command_timeout=settings.ssh_command_timeout,
         job_timeout=settings.ansible_job_timeout,
+        raw_command_max_bytes=settings.prophylaxis_raw_command_max_bytes,
         fortios_validate_certs=settings.fortios_validate_certs,
     )
     monitoring = MonitoringService(

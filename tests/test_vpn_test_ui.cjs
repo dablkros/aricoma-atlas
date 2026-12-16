@@ -15,7 +15,7 @@ class Element {
   close() { this.open = false; }
 }
 
-const ids = ['BrowserGroup','Browser','BrowserSave','DomainReview','Domain','DomainStatus','DomainAdd','PortHelp','Cancel','OTP','OTPCode','OTPSubmit','Open','Dialog','Close','Tenant','Connection','Site','Device','Port','Run','Message',
+const ids = ['Stability','TunnelType','Transport','IKE','IPsec','BrowserGroup','Browser','BrowserSave','DomainReview','Domain','DomainStatus','DomainAdd','PortHelp','Cancel','OTP','OTPCode','OTPSubmit','Open','Dialog','Close','Tenant','Connection','Site','Device','Port','Run','Message',
   'Activity','ActivityTitle','ActivityDetail','Result','ResultTitle','Status','Tunnel','Target','Address','Cleanup','Detail'];
 const elements = {};
 for (const id of ids) elements['vpnTest' + id] = new Element();
@@ -86,6 +86,7 @@ vm.runInContext(app.slice(start, end), context);
   assert.equal(elements.vpnTestRun.disabled, false);
   let browser = false;
   const popup = {};
+  elements.vpnTestStability.checked = true;
   const beforeTest = calls.length;
   context.openAuthenticationWindow = () => {
     assert.equal(calls.length, beforeTest);
@@ -104,11 +105,14 @@ vm.runInContext(app.slice(start, end), context);
     progress('DISCONNECTING', () => {});
     assert.equal(elements.vpnTestCancel.hidden, true);
     return {status:'passed',tunnel_established:true,target_reachable:true,
+      transport_type:'udp',tunnel_interface:'snx-tun',
       target_ip:'192.0.2.1',target_port:22,assigned_address:'192.0.2.2',
       disconnected:true,duration_ms:5000,message:'TCP checked.'};
   };
   await vm.runInContext('runVPNTest()', context);
   assert.equal(browser, true);
+  assert.equal(calls.at(-1)[1].body.stability_test, true);
+  assert.match(elements.vpnTestTunnel.textContent, /UDP · snx-tun/);
   assert.equal(elements.vpnTestStatus.textContent, 'Passed');
   assert.equal(elements.vpnTestAddress.textContent, '192.0.2.2');
   assert.match(elements.vpnTestTarget.textContent, /192.0.2.1:22 reachable/);
@@ -129,6 +133,12 @@ vm.runInContext(app.slice(start, end), context);
   await elements.vpnTestBrowserSave.listeners.click[0]();
   assert.equal(options.connections[0].checkpoint_browser, 'ssh');
   assert.equal(elements.vpnTestRun.disabled, false);
+  elements.vpnTestTransport.value = 'udp';
+  elements.vpnTestTransport.listeners.change[0]();
+  assert.equal(elements.vpnTestRun.disabled, true);
+  context.apiRequest = async (url, opts) => assert.equal(JSON.stringify(opts.body), '{"transport_type":"udp"}');
+  await elements.vpnTestBrowserSave.listeners.click[0]();
+  assert.equal(options.connections[0].transport_type, 'udp');
   context.apiRequest = usualAPI;
   context.denial = {connection_id:'customer-vpn', reason_code:'checkpoint_destination_denied',
     message:'Unapproved sign-in domain: login.example.org', disconnected:true, duration_ms:4300};

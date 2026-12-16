@@ -189,6 +189,7 @@ class AnsibleBackend:
         command_timeout: int,
         job_timeout: int,
         fortios_validate_certs: bool,
+        raw_command_max_bytes: int = 1_048_576,
         runner: Callable = _ansible_run,
     ) -> None:
         self.project_dir = Path(project_dir)
@@ -199,12 +200,13 @@ class AnsibleBackend:
         self.job_timeout = job_timeout
         self.fortios_validate_certs = fortios_validate_certs
         self.runner = runner
+        self.raw_command_max_bytes = raw_command_max_bytes
 
-    def _prepare_home(self, private_dir: Path) -> Path:
+    def _prepare_home(self, private_dir: Path, *, require_keys: bool = False) -> Path:
         home = private_dir / "home"
         ssh = home / ".ssh"
         ssh.mkdir(parents=True, mode=0o700)
-        if self.strict_host_keys:
+        if self.strict_host_keys or require_keys:
             try:
                 if self.known_hosts_file.is_symlink() or not self.known_hosts_file.is_file():
                     raise HostKeyUnknownError()
@@ -232,7 +234,7 @@ class AnsibleBackend:
             "ansible_host": host,
             "ansible_connect_timeout": self.connect_timeout,
             "ansible_command_timeout": self.command_timeout,
-            "ansible_host_key_checking": self.strict_host_keys,
+            "ansible_host_key_checking": self.strict_host_keys or profile.supports_collector(CollectorId.F5_RAW),
         }
         if local_connection and remote_tmp is not None:
             # Local custom modules still use Ansible's remote temporary path.
@@ -348,7 +350,7 @@ class AnsibleBackend:
         ):
             raise AnsibleExecutionError()
         if (
-            collector_id in {CollectorId.FORTIOS_RAW, CollectorId.CHECKPOINT_RAW}
+            collector_id in {CollectorId.FORTIOS_RAW, CollectorId.CHECKPOINT_RAW, CollectorId.F5_RAW}
             and raw_mode not in {"identity", "full_collection"}
         ):
             raise AnsibleExecutionError()
@@ -387,10 +389,12 @@ class AnsibleBackend:
         with tempfile.TemporaryDirectory(prefix="atlas-ansible-") as temporary:
             private_dir = Path(temporary)
             os.chmod(private_dir, 0o700)
-            home = self._prepare_home(private_dir)
+            f5 = collector_id == CollectorId.F5_RAW
+            strict = self.strict_host_keys or f5
+            home = self._prepare_home(private_dir, require_keys=f5)
             local_tmp = private_dir / "local-tmp"
             local_tmp.mkdir(mode=0o700)
-            raw_result_file = private_dir / "fortios-raw-result.json"
+            raw_result_file = private_dir / ("f5-raw-result.json" if f5 else "fortios-raw-result.json")
             ssh_config_file = None
             if profile.legacy_ciphers or profile.legacy_macs:
                 ssh_config_file = home / ".ssh" / "config"
@@ -425,8 +429,8 @@ class AnsibleBackend:
                 "TMPDIR": str(private_dir),
                 "ANSIBLE_CONFIG": str(self.project_dir / "ansible.cfg"),
                 "ANSIBLE_LOCAL_TEMP": str(local_tmp),
-                "ANSIBLE_HOST_KEY_CHECKING": str(self.strict_host_keys).lower(),
-                "ANSIBLE_HOST_KEY_AUTO_ADD": str(not self.strict_host_keys).lower(),
+                "ANSIBLE_HOST_KEY_CHECKING": str(strict).lower(),
+                "ANSIBLE_HOST_KEY_AUTO_ADD": str(not strict).lower(),
                 "SSH_AUTH_SOCK": "",
                 **self._credential_environment(profile, credentials, collector_id),
             }
@@ -474,6 +478,11 @@ class AnsibleBackend:
                                 collector_id == CollectorId.FORTIOS_RAW
                                 and raw_mode == "full_collection"
                             ),
+                            **({
+                                "atlas_f5_mode": raw_mode,
+                                "atlas_f5_max_bytes": self.raw_command_max_bytes,
+                                "ansible_become": False,
+                            } if f5 else {}),
                             "atlas_raw_result_path": str(raw_result_file),
                         },
                         envvars=environment,
@@ -487,6 +496,7 @@ class AnsibleBackend:
                                 CollectorId.CISCO_RAW,
                                 CollectorId.FORTIOS_RAW,
                                 CollectorId.CHECKPOINT_RAW,
+                                CollectorId.F5_RAW,
                             }
                             else self.job_timeout
                         ),
@@ -585,7 +595,7 @@ class AnsibleBackend:
                     raise failure
             if captured_result is None:
                 raise AnsibleExecutionError()
-            if collector_id == CollectorId.FORTIOS_RAW:
+            if collector_id == CollectorId.FORTIOS_RAW or f5:
                 try:
                     if raw_result_file.is_symlink() or not raw_result_file.is_file():
                         raise AnsibleExecutionError()

@@ -11,6 +11,25 @@ class Adapter(unittest.IsolatedAsyncioTestCase):
         self.child = AsyncMock(returncode=0)
         self.child.wait.return_value = 0
 
+    def test_transports_and_ike_versions(self):
+        for mode in ("udp", "kernel", "auto", "tcpt"):
+            for ike in ("auto", "1", "2"):
+                p = snx.Profile("vpn.example.org", self.profile.destinations, transport_type=mode, ike_version=ike)
+                self.assertEqual(p.command("vpn_saml")[-6:], ["--tunnel-type", "ipsec", "--transport-type", mode, "--ike-version", ike])
+                self.assertNotIn("--no-keepalive", p.command("vpn_saml"))
+                self.assertNotIn("--transport-type", p.command())
+        for options in (dict(transport_type="udp --unsafe"), dict(ike_version="3"), dict(tunnel_type="other")):
+            with self.assertRaises(snx.CheckpointError):
+                snx.Profile("vpn.example.org", self.profile.destinations, **options)
+
+    def test_ssl_omits_ipsec_options(self):
+        p = snx.Profile("vpn.example.org", self.profile.destinations, tunnel_type="ssl")
+        args = p.command("vpn_saml")
+        self.assertEqual(args[-2:], ["--tunnel-type", "ssl"])
+        self.assertNotIn("--transport-type", args)
+        self.assertNotIn("--ike-version", args)
+        self.assertEqual(p.interfaces(), {"ssl": "snx-tun"})
+
     def test_validation(self):
         for host in ("--help", "vpn.example.org:443", "127.0.0.1", "localhost"):
             with self.assertRaises(snx.CheckpointError):
@@ -19,7 +38,7 @@ class Adapter(unittest.IsolatedAsyncioTestCase):
             self.profile.command("vpn_test --ignore-server-cert")
         args = self.profile.command("vpn_test")
         self.assertIn("ipsec", args)
-        self.assertEqual(args[args.index("--transport-type") + 1], "kernel")
+        self.assertEqual(args[args.index("--transport-type") + 1], "udp")
         self.assertIn(snx.METADATA, args)
         self.assertNotIn("--ignore-server-cert", args)
 

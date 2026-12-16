@@ -127,6 +127,8 @@ def lease(conn):
         except (OSError, KeyError, ValueError):
             conn.sendall(b"ssh_unconfigured\n")
             return
+    profile["stability_test"] = validated.stability_test
+    validation_timeout = 660 if validated.stability_test else 45
     targets = list(validated.targets)
     key = secrets.token_hex(16)
     folder = ROOT / key
@@ -155,6 +157,9 @@ def lease(conn):
             worker = launch("worker", key, folder, "bridge", "0:0")
         except Exception as exc:
             if not discovery:
+                if isinstance(exc, ValueError) and str(exc) == "tun_unavailable":
+                    conn.sendall(b"tun_unavailable\n")
+                    return
                 raise
             report("launch", exc)
             from docker.errors import ImageNotFound
@@ -195,7 +200,7 @@ def lease(conn):
                 deadline = time.monotonic() + 285
             if state == "local" and (folder / "authenticated").exists():
                 state = "validating"
-                deadline = time.monotonic() + 45
+                deadline = time.monotonic() + validation_timeout
             if state == "initial" and (folder / "filtered").exists():
                 try:
                     launch("browser", key, folder / "browser", network, "12001:12001")
@@ -211,7 +216,7 @@ def lease(conn):
             if state == "browser" and (folder / "authenticated").exists():
                 runtime().remove_role(key, "browser")
                 state = "validating"
-                deadline = time.monotonic() + 45
+                deadline = time.monotonic() + validation_timeout
             if state == "validating" and (folder / "validated").exists():
                 if testing:
                     # Only publish success once the browser is gone and the worker

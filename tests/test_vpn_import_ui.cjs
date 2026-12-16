@@ -180,6 +180,18 @@ vm.runInContext(app.slice(start, end), context);
   await review();
   assert.match(select('review').textContent, /Automatic DNS/);
   assert.equal(select('browser').value, 'isolated');
+  assert.equal(select('transport').value, 'udp');
+  select('tunnel').value = 'ssl';
+  await select('tunnel').emit('change');
+  assert.equal(select('ipsec').hidden, true);
+  assert.equal(select('apply').disabled, true);
+  const ssl = vm.runInContext('vpnImportPayload()', context);
+  assert.equal(ssl.protocol, 'ssl-vpn');
+  assert.equal(ssl.transport_type, undefined);
+  assert.equal(ssl.ike_version, undefined);
+  select('tunnel').value = 'ipsec';
+  await select('tunnel').emit('change');
+  assert.equal(select('ipsec').hidden, false);
   select('browser').value = 'ssh';
   await select('browser').emit('change');
   assert.equal(select('apply').disabled, true);
@@ -204,7 +216,7 @@ vm.runInContext(app.slice(start, end), context);
   assert.equal(calls.at(-1).url, '/api/v1/vpn/connections');
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).options.body)), {
     connection_id:'example-vpn', name:'Example VPN', tenant_id:1, management_vrf_id:30,
-    allowed_prefixes:[], driver:'checkpoint-snx', vendor:'checkpoint', protocol:'ipsec',
+    allowed_prefixes:[], driver:'checkpoint-snx', vendor:'checkpoint', protocol:'ipsec', tunnel_type:'ipsec', transport_type:'udp', ike_version:'auto',
     gateway_host:'vpn.example.org', gateway_port:443, auth_method:'interactive_saml',
     administrative_status:'enabled', secret_ref:'vpn/connections/example-vpn',
     checkpoint_browser:'ssh', checkpoint_gateway_ipv4:'8.8.8.8', checkpoint_login:'vpn_example', checkpoint_auth_hosts:['login.microsoftonline.com','aadcdn.msauth.net','aadcdn.msftauth.net','login.example.org'],

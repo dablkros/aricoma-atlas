@@ -1,0 +1,21 @@
+---
+- name: Collect allow-listed F5 raw commands in one protected SSH session
+  atlas_f5_tmsh:
+    host: "{{ ansible_host }}"
+    port: "{{ ansible_port | int }}"
+    username: "{{ lookup('ansible.builtin.env', 'ATLAS_DEVICE_USERNAME') }}"
+    password: "{{ lookup('ansible.builtin.env', 'ATLAS_DEVICE_PASSWORD') }}"
+    mode: "{{ atlas_f5_mode }}"
+    max_bytes: "{{ atlas_f5_max_bytes | int }}"
+    connect_timeout: "{{ ansible_connect_timeout | int }}"
+    command_timeout: "{{ ansible_command_timeout | int }}"
+    known_hosts_path: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/known_hosts"
+    result_path: "{{ atlas_raw_result_path }}"
+  register: atlas_f5_raw_result
+  changed_when: false
+
+- name: Prepare F5 raw outputs for Atlas validation
+  ansible.builtin.set_fact:
+    atlas_transport_result:
+      data:
+        result_file_written: "{{ atlas_f5_raw_result.result_file_written | default(false) }}"

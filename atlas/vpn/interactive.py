@@ -62,10 +62,21 @@ class Grant:
     local_claimed: bool = False
     attached: bool = False
     testing: bool = False
+    stability_test: bool = False
     closing: bool = False
     cleaned: bool = False
     last_poll: float = field(default_factory=time.monotonic)
     result: VPNConnectivityTestResult | None = None
+
+    def tunnel_status(self):
+        if self.folder:
+            try:
+                mode = (self.folder / "transport").read_text().strip()
+                if mode in ("udp", "tcpt", "kernel", "ssl"):
+                    return {"transport_type": mode, "tunnel_interface": "snx-xfrm" if mode == "kernel" else "snx-tun"}
+            except (OSError, UnicodeError):
+                pass
+        return {}
 
     def state(self):
         if self.result is not None:
@@ -80,6 +91,8 @@ class Grant:
             return "FAILED"
         if self.testing and (self.folder / "tested").exists():
             return "TESTED"
+        if self.testing and (self.folder / "monitoring").exists():
+            return "STABILITY_CHECK"
         if self.testing and (self.folder / "address").exists():
             return "CHECKING_TARGET"
         if (self.folder / "validated").exists() and (self.folder / "collector/http").is_socket():
@@ -154,6 +167,8 @@ def _lease(grant, targets):
     if grant.testing:
         # A legacy broker requires targets and therefore cannot start a collector for a test.
         payload["test_target"] = targets[0]
+        if grant.stability_test:
+            payload["stability_test"] = True
     else:
         payload["targets"] = targets
     with socket.socket(socket.AF_UNIX) as control:
@@ -162,6 +177,8 @@ def _lease(grant, targets):
         control.sendall((json.dumps(payload) + "\n").encode())
         with control.makefile("rb") as stream:
             key = stream.readline(34).decode().strip()
+            if key == "tun_unavailable":
+                raise VPNProphylaxisError("checkpoint_tun_unavailable")
             if key == "ssh_unconfigured":
                 raise VPNProphylaxisError("checkpoint_ssh_unconfigured")
             if not re.fullmatch("[0-9a-f]{32}", key):
@@ -211,7 +228,7 @@ def _denied_host(folder):
 
 
 def _wait_ready(grant):
-    end = time.monotonic() + 350
+    end = time.monotonic() + (950 if grant.stability_test else 350)
     while time.monotonic() < end:
         if grant.testing and time.monotonic() - grant.last_poll > 15:
             grant.cancelled.set()
@@ -242,7 +259,7 @@ def session(connection, targets):
     binding = owner.get()
     if (not binding or not binding[1] or not targets or
             connection.administrative_status != "enabled" or connection.vendor != "checkpoint"
-            or connection.protocol != "ipsec" or connection.auth_method != "interactive_saml"
+            or connection.protocol not in ("ipsec", "ssl-vpn") or connection.auth_method != "interactive_saml"
             or not os.environ.get("ATLAS_CHECKPOINT_ORIGIN", "").startswith("https://")):
         raise VPNProphylaxisError("checkpoint_not_authorized")
     run, user = binding
@@ -263,6 +280,9 @@ def session(connection, targets):
 
 
 _STARTUP_FAILURES = {
+    "keepalive_failed": "checkpoint_keepalive_failed",
+    "tun_unavailable": "checkpoint_tun_unavailable",
+    "transport_mismatch": "checkpoint_transport_mismatch",
     "xfrm_sysctl_failed": "checkpoint_xfrm_sysctl_failed",
     "xfrm_link_failed": "checkpoint_xfrm_link_failed",
     "xfrm_policy_failed": "checkpoint_xfrm_policy_failed",
@@ -297,10 +317,13 @@ _STARTUP_FAILURES = {
 }
 
 _TEST_FAILURES = {
-    "checkpoint_xfrm_sysctl_failed": ("tunnel", "The XFRM interface did not inherit the required worker sysctls. Check the installed Runtime Manager."),
+    "checkpoint_keepalive_failed": ("tunnel", "No recent IPsec keepalive response during the stability check."),
+    "checkpoint_tun_unavailable": ("worker", "The worker requires a usable /dev/net/tun. Check Linux TUN support on the Atlas VM."),
+    "checkpoint_transport_mismatch": ("tunnel", "The VPN client selected an unexpected transport."),
+    "checkpoint_xfrm_sysctl_failed": ("tunnel", "The VPN interface did not inherit the required worker sysctls. Check the installed Runtime Manager."),
     "checkpoint_xfrm_link_failed": ("tunnel", "The IPsec session was negotiated but the worker could not configure the XFRM link."),
     "checkpoint_xfrm_policy_failed": ("tunnel", "The XFRM link was configured but installing IPsec states or policies failed."),
-    "checkpoint_ipsec_setup_failed": ("tunnel", "The VPN session reached tunnel setup but failed before XFRM link creation."),
+    "checkpoint_ipsec_setup_failed": ("tunnel", "The VPN session reached tunnel setup but failed before interface creation."),
     "checkpoint_ike_denied": ("ike", "The gateway explicitly rejected IPsec authentication."),
     "checkpoint_office_mode_failed": ("ike", "The gateway accepted IKE authentication but Office Mode or the subsequent IPsec exchange failed."),
     "checkpoint_ike_exchange_failed": ("ike", "The VPN client received the browser code but did not complete the IPsec exchange."),
@@ -331,8 +354,8 @@ _TEST_FAILURES = {
     "checkpoint_denied": ("validation", "Check the saved profile, SAML method, customer and Site assignment."),
     "checkpoint_timeout": ("worker", "The Check Point worker timed out."),
     "checkpoint_auth_timeout": ("ike", "Sign-in expired. Start a new test to try again."),
-    "checkpoint_auth_failed": ("ike", "Sign-in or IPsec authentication failed."),
-    "checkpoint_tunnel_failed": ("tunnel", "Could not verify the Office Mode address, IPsec state or route."),
+    "checkpoint_auth_failed": ("ike", "Sign-in or tunnel authentication failed."),
+    "checkpoint_tunnel_failed": ("tunnel", "Could not verify the tunnel interface, address or route."),
     "checkpoint_target_failed": ("target", "The approved device did not answer on TCP port 22."),
     "vpn_cleanup_failed": ("cleanup", "The host did not confirm removal of the temporary VPN resources."),
     "checkpoint_failed": ("worker", "Check the Check Point service, browser and gateway configuration."),
@@ -345,12 +368,14 @@ def _run_test(grant: Grant, target: InteractiveTestTarget):
     reachable = False
     reason = "checkpoint_failed"
     denied_host = None
+    tunnel = {}
     try:
         with _lease(grant, (target.address,)):
             try:
                 _wait_ready(grant)
             finally:
                 # Read evidence before the broker removes the lease directory.
+                tunnel = grant.tunnel_status()
                 denied_host = _denied_host(grant.folder)
                 try:
                     address = str(IPv4Address((grant.folder / "address").read_text().strip()))
@@ -369,15 +394,17 @@ def _run_test(grant: Grant, target: InteractiveTestTarget):
     elif grant.cancelled.is_set():
         reason = "checkpoint_cancelled"
     stage, message = _TEST_FAILURES[reason] if reason else (
-        None, "IPsec, the Office Mode address, route and TCP port 22 were verified. No SSH login was attempted."
+        None, "The tunnel, assigned address, route and TCP port 22 were verified. No SSH login was attempted."
     )
+    if not reason and grant.stability_test:
+        message = "Tunnel checks passed for 10 minutes. TCP port 22 responded at the start and end."
     if reason == "checkpoint_destination_denied" and denied_host:
         message = f"Unapproved sign-in domain: {denied_host}"
     result = VPNConnectivityTestResult(
         connection_id=target.connection.connection_id, device_id=target.device_id,
         device_name=target.device_name, target_ip=target.address, target_port=22,
         status="failed" if reason else "passed", tunnel_established=bool(address),
-        target_reachable=reachable, assigned_address=address, disconnected=grant.cleaned,
+        target_reachable=reachable, assigned_address=address, disconnected=grant.cleaned, **tunnel,
         duration_ms=int(1000 * (time.monotonic() - started)), failure_stage=stage,
         reason_code=reason, message=message,
     )
@@ -394,14 +421,14 @@ def _run_test(grant: Grant, target: InteractiveTestTarget):
     timer.start()
 
 
-def start_connectivity_test(request: Request, target: InteractiveTestTarget) -> VPNMFATestState:
+def start_connectivity_test(request: Request, target: InteractiveTestTarget, *, stability_test=False) -> VPNMFATestState:
     user = identity(request)
     origin = os.environ.get("ATLAS_CHECKPOINT_ORIGIN", "")
     if not origin.startswith("https://"):
         raise AtlasError(503, "checkpoint_disabled", "Check Point is disabled on this host")
     if not user or request.headers.getlist("origin") != [origin]:
         raise AtlasError(403, "authentication_denied", "Use the approved HTTPS administrator session")
-    grant = Grant(secrets.token_hex(16), user, target.connection, None, testing=True)
+    grant = Grant(secrets.token_hex(16), user, target.connection, None, testing=True, stability_test=stability_test)
     with lock:
         if any(g.result is None for g in active.values()):
             raise AtlasError(409, "vpn_test_busy", "Another Check Point session is in progress")
@@ -434,7 +461,7 @@ def status(request: Request, run: str):
         return {"state": "FINISHED", "result": grant.result.model_dump(mode="json")}
     c = grant.connection
     return dict(state=grant.state(), customer=c.tenant_slug, profile=c.name,
-                deadline=grant.deadline(), provider="SAML")
+                deadline=grant.deadline(), provider="SAML", **grant.tunnel_status())
 
 
 @router.delete("/{run}/authentication")
