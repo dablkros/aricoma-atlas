@@ -23,7 +23,7 @@ from atlas.api.errors import AtlasError
 from atlas.api.operator_auth import SESSION_COOKIE, authenticated_principal
 from atlas.vpn.checkpoint import CheckpointError, Profile, hostname
 from fastapi.responses import JSONResponse
-from atlas.vpn.models import VPNConnectivityTestResult, VPNMFATestState, public_gateway_ipv4
+from atlas.vpn.models import CheckpointDiagnostics, VPNConnectivityTestResult, VPNMFATestState, public_gateway_ipv4
 from atlas.vpn.worker_client import InteractiveTestTarget
 from atlas.vpn.prophylaxis_client import VPNAnsibleBackend, VPNProphylaxisError
 
@@ -91,6 +91,8 @@ class Grant:
             return "FAILED"
         if self.testing and (self.folder / "tested").exists():
             return "TESTED"
+        if self.testing and (self.folder / "waiting_keepalive").exists():
+            return "WAITING_KEEPALIVE"
         if self.testing and (self.folder / "monitoring").exists():
             return "STABILITY_CHECK"
         if self.testing and (self.folder / "address").exists():
@@ -227,8 +229,20 @@ def _denied_host(folder):
     return None
 
 
+def _diagnostics(folder):
+    try:
+        fd = os.open(folder / "diagnostics", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            meta = os.fstat(fd)
+            if stat.S_ISREG(meta.st_mode) and meta.st_size <= 512:
+                return CheckpointDiagnostics.model_validate_json(stream.read(513))
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def _wait_ready(grant):
-    end = time.monotonic() + (950 if grant.stability_test else 350)
+    end = time.monotonic() + (1050 if grant.stability_test else (410 if grant.testing else 350))
     while time.monotonic() < end:
         if grant.testing and time.monotonic() - grant.last_poll > 15:
             grant.cancelled.set()
@@ -239,6 +253,9 @@ def _wait_ready(grant):
             for marker, reason in _STARTUP_FAILURES.items():
                 if (grant.folder / marker).is_file():
                     raise VPNProphylaxisError(reason)
+            for kind in ("timeout", "refused", "unreachable"):
+                if (grant.folder / ("target_" + kind)).is_file():
+                    raise VPNProphylaxisError("checkpoint_target_" + kind)
             if (grant.folder / "target_failed").is_file():
                 raise VPNProphylaxisError("checkpoint_target_failed")
             if (grant.folder / "authenticated").exists():
@@ -317,7 +334,7 @@ _STARTUP_FAILURES = {
 }
 
 _TEST_FAILURES = {
-    "checkpoint_keepalive_failed": ("tunnel", "No recent IPsec keepalive response during the stability check."),
+    "checkpoint_keepalive_failed": ("tunnel", "No recent IPsec keepalive reply was confirmed."),
     "checkpoint_tun_unavailable": ("worker", "The worker requires a usable /dev/net/tun. Check Linux TUN support on the Atlas VM."),
     "checkpoint_transport_mismatch": ("tunnel", "The VPN client selected an unexpected transport."),
     "checkpoint_xfrm_sysctl_failed": ("tunnel", "The VPN interface did not inherit the required worker sysctls. Check the installed Runtime Manager."),
@@ -356,6 +373,9 @@ _TEST_FAILURES = {
     "checkpoint_auth_timeout": ("ike", "Sign-in expired. Start a new test to try again."),
     "checkpoint_auth_failed": ("ike", "Sign-in or tunnel authentication failed."),
     "checkpoint_tunnel_failed": ("tunnel", "Could not verify the tunnel interface, address or route."),
+    "checkpoint_target_timeout": ("target", "The last TCP connection to port 22 timed out after 6 seconds."),
+    "checkpoint_target_refused": ("target", "The last TCP connection to port 22 was refused."),
+    "checkpoint_target_unreachable": ("target", "The network or host was unreachable on the last TCP attempt."),
     "checkpoint_target_failed": ("target", "The approved device did not answer on TCP port 22."),
     "vpn_cleanup_failed": ("cleanup", "The host did not confirm removal of the temporary VPN resources."),
     "checkpoint_failed": ("worker", "Check the Check Point service, browser and gateway configuration."),
@@ -369,6 +389,7 @@ def _run_test(grant: Grant, target: InteractiveTestTarget):
     reason = "checkpoint_failed"
     denied_host = None
     tunnel = {}
+    diagnostics = None
     try:
         with _lease(grant, (target.address,)):
             try:
@@ -376,6 +397,7 @@ def _run_test(grant: Grant, target: InteractiveTestTarget):
             finally:
                 # Read evidence before the broker removes the lease directory.
                 tunnel = grant.tunnel_status()
+                diagnostics = _diagnostics(grant.folder)
                 denied_host = _denied_host(grant.folder)
                 try:
                     address = str(IPv4Address((grant.folder / "address").read_text().strip()))
@@ -406,9 +428,12 @@ def _run_test(grant: Grant, target: InteractiveTestTarget):
         status="failed" if reason else "passed", tunnel_established=bool(address),
         target_reachable=reachable, assigned_address=address, disconnected=grant.cleaned, **tunnel,
         duration_ms=int(1000 * (time.monotonic() - started)), failure_stage=stage,
-        reason_code=reason, message=message,
+        reason_code=reason, message=message, diagnostics=diagnostics,
     )
-    audit.info("checkpoint test finished run=%s status=%s cleaned=%s", grant.run, result.status, grant.cleaned)
+    audit.info("checkpoint test finished run=%s status=%s cleaned=%s reason=%s transport=%s interface=%s "
+               "duration_ms=%s diagnostics=%s", grant.run, result.status, grant.cleaned, reason,
+               result.transport_type, result.tunnel_interface, result.duration_ms,
+               diagnostics.model_dump_json() if diagnostics else "unavailable")
     with lock:
         grant.result = result
 

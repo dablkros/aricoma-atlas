@@ -416,7 +416,10 @@ class InteractiveConnectivityTests(unittest.TestCase):
                 (folder / "monitoring").touch()
                 self.assertEqual(wait_for("STABILITY_CHECK")["tunnel_interface"], "snx-tun")
             if outcome == "target":
-                (folder / "target_failed").touch()
+                (folder / "diagnostics").write_text(
+                    '{"keepalive":"confirmed","attempts":["timeout","timeout","refused"],"rx_bytes":12,"tx_bytes":34}'
+                )
+                (folder / "target_refused").touch()
                 (folder / "failed").touch()
             else:
                 (folder / "validated").touch()
@@ -459,7 +462,12 @@ class InteractiveConnectivityTests(unittest.TestCase):
         self.assertEqual(self.exercise("cleanup")["failure_stage"], "cleanup")
 
     def test_target_failure_after_tunnel(self):
-        result = self.exercise("target")
+        with self.assertLogs(auth.audit, level="INFO") as logs:
+            result = self.exercise("target")
+        self.assertIn("reason=checkpoint_target_refused", " ".join(logs.output))
+        self.assertEqual(result["diagnostics"]["attempts"], ["timeout", "timeout", "refused"])
+        self.assertEqual(result["diagnostics"]["rx_bytes"], 12)
+        self.assertEqual(result["reason_code"], "checkpoint_target_refused")
         self.assertTrue(result["tunnel_established"])
         self.assertFalse(result["target_reachable"])
         self.assertEqual(result["failure_stage"], "target")
@@ -622,3 +630,83 @@ class WorkerProbeTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(OSError):
                 await probe("192.0.2.4", "192.0.2.5", "snx-xfrm")
             self.assertEqual(connect.await_count, 2)
+
+
+class CheckpointDiagnosticTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        import runpy
+        import sys
+        from unittest.mock import AsyncMock, Mock
+        from atlas.vpn import checkpoint
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        with patch.dict(sys.modules, checkpoint=checkpoint):
+            self.run_test = runpy.run_path("deployment/checkpoint/worker.py")["test_connectivity"]
+        self.probe = AsyncMock()
+        self.sleep = AsyncMock()
+        self.child = SimpleNamespace(returncode=None)
+        self.args = (self.child, ["192.0.2.4"], "snx-tun", "192.0.2.5")
+        self.run_test.__globals__.update(
+            root=self.folder, asyncio=SimpleNamespace(sleep=self.sleep), probe_target=self.probe,
+            ready=Mock(return_value=True), office_address=Mock(return_value=self.args[-1]),
+            counters=Mock(side_effect=[(10, 20)] + [(16, 29)] * 10),
+        )
+
+    async def test_reply_required_and_transient_errors_retried(self):
+        import errno
+        def respond(delay):
+            if delay == .5:
+                self.probe.assert_not_awaited()
+                (self.folder / "ka_reply").touch()
+        self.sleep.side_effect = respond
+        self.probe.side_effect = [TimeoutError(), OSError(errno.ENETUNREACH, "network"), None]
+        await self.run_test(*self.args, True, False)
+        data = auth._diagnostics(self.folder)
+        self.assertEqual(data.attempts, ["timeout", "unreachable", "connected"])
+        self.assertEqual((data.rx_bytes, data.tx_bytes), (6, 9))
+        self.assertEqual(data.keepalive, "confirmed")
+        self.assertEqual(self.sleep.await_count, 3)
+
+    async def test_no_reply_skips_target(self):
+        from unittest.mock import Mock
+        self.run_test.__globals__["time"] = SimpleNamespace(monotonic=Mock(side_effect=[0, 41]))
+        with self.assertRaisesRegex(ValueError, "keepalive_failed"):
+            await self.run_test(*self.args, True, False)
+        self.probe.assert_not_awaited()
+        self.assertEqual(auth._diagnostics(self.folder).keepalive, "missing")
+        self.assertTrue((self.folder / "keepalive_failed").exists())
+
+    async def test_ssl_no_keepalive_and_bounded_refusal(self):
+        self.probe.side_effect = ConnectionRefusedError()
+        with self.assertRaises(ConnectionRefusedError):
+            await self.run_test(*self.args, False, False)
+        data = auth._diagnostics(self.folder)
+        self.assertEqual(data.keepalive, "not_applicable")
+        self.assertEqual(data.attempts, ["refused"] * 3)
+        self.assertTrue((self.folder / "target_refused").exists())
+
+    async def test_no_retry_after_route_loss(self):
+        self.run_test.__globals__["ready"].side_effect = [True, False]
+        self.probe.side_effect = TimeoutError()
+        with self.assertRaisesRegex(ValueError, "tunnel_lost"):
+            await self.run_test(*self.args, False, False)
+        self.assertEqual(self.probe.await_count, 1)
+        self.assertFalse((self.folder / "target_timeout").exists())
+
+    async def test_stability_records_both_checks(self):
+        from unittest.mock import AsyncMock
+        (self.folder / "ka_reply").touch()
+        self.run_test.__globals__["monitor"] = AsyncMock()
+        await self.run_test(*self.args, True, True)
+        self.assertEqual(auth._diagnostics(self.folder).attempts, ["connected", "connected"])
+
+    def test_worker_cannot_supply_arbitrary_log_text(self):
+        path = self.folder / "diagnostics"
+        for text in ('{"keepalive":"confirmed","attempts":["secret"]}',
+                     '{"keepalive":"missing","attempts":[],"extra":"secret"}', " " * 514):
+            path.write_text(text)
+            self.assertIsNone(auth._diagnostics(self.folder))
+        path.unlink()
+        path.symlink_to("missing")
+        self.assertIsNone(auth._diagnostics(self.folder))

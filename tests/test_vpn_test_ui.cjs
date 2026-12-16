@@ -140,6 +140,17 @@ vm.runInContext(app.slice(start, end), context);
   await elements.vpnTestBrowserSave.listeners.click[0]();
   assert.equal(options.connections[0].transport_type, 'udp');
   context.apiRequest = usualAPI;
+  context.probe = {status:"failed", failure_stage:"target", tunnel_established:true,
+    target_ip:"192.0.2.1", target_port:22, message:"TCP refused", duration_ms:27000,
+    diagnostics:{keepalive:"confirmed", attempts:["timeout","refused","refused"], rx_bytes:12, tx_bytes:34}};
+  vm.runInContext("renderVPNConnectivityResult(probe)", context);
+  assert.match(elements.vpnTestResultTitle.textContent, /Tunnel established/);
+  assert.match(elements.vpnTestTarget.textContent, /refused/);
+  assert.match(elements.vpnTestDetail.textContent, /RX 12 B · TX 34 B/);
+  context.probe.failure_stage = "tunnel";
+  context.probe.diagnostics = {keepalive:"missing", attempts:[]};
+  vm.runInContext("renderVPNConnectivityResult(probe)", context);
+  assert.match(elements.vpnTestTarget.textContent, /Not tested/);
   context.denial = {connection_id:'customer-vpn', reason_code:'checkpoint_destination_denied',
     message:'Unapproved sign-in domain: login.example.org', disconnected:true, duration_ms:4300};
   vm.runInContext('renderVPNConnectivityResult(denial)', context);

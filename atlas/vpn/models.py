@@ -215,7 +215,16 @@ class VPNConnectivityTestRequest(BaseModel):
     target_port: int = Field(default=22, ge=1, le=65535)
 
 
+class CheckpointDiagnostics(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    keepalive: Literal["waiting", "confirmed", "missing", "stale", "not_applicable"]
+    attempts: list[Literal["connected", "timeout", "refused", "unreachable"]] = Field(max_length=6)
+    rx_bytes: int | None = Field(default=None, ge=0, lt=2**64)
+    tx_bytes: int | None = Field(default=None, ge=0, lt=2**64)
+
+
 class VPNConnectivityTestResult(BaseModel):
+    diagnostics: CheckpointDiagnostics | None = None
     connection_id: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
     device_id: int = Field(gt=0)
     device_name: str | None = None

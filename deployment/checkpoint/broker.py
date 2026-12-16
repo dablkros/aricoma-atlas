@@ -128,7 +128,8 @@ def lease(conn):
             conn.sendall(b"ssh_unconfigured\n")
             return
     profile["stability_test"] = validated.stability_test
-    validation_timeout = 660 if validated.stability_test else 45
+    profile["connectivity_test"] = testing
+    validation_timeout = 730 if validated.stability_test else (100 if testing else 45)
     targets = list(validated.targets)
     key = secrets.token_hex(16)
     folder = ROOT / key

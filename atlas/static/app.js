@@ -3810,10 +3810,29 @@ function renderVPNConnectivityResult(result) {
         ? `${result.target_ip}:${result.target_port} did not answer`
         : "Target reachability not confirmed")
       : "Not tested — tunnel was not established";
+  const diag = result.diagnostics;
+  if (diag && checkpointTestSelected()) {
+    if (diag.keepalive !== "not_applicable") {
+      elements.vpnTestTunnel.textContent += " · Keepalive " + diag.keepalive;
+    }
+    if (diag.keepalive === "missing" && !diag.attempts.length) {
+      elements.vpnTestTarget.textContent = "Not tested · No keepalive reply";
+    }
+    if (result.failure_stage === "target" && diag.attempts.length) {
+      elements.vpnTestResultTitle.textContent = "Tunnel established · Device check failed";
+      elements.vpnTestTarget.textContent = result.target_ip + ":" + result.target_port + " · " + diag.attempts.at(-1);
+    }
+  }
   elements.vpnTestAddress.textContent = result.assigned_address || "Not assigned";
   elements.vpnTestCleanup.textContent = result.disconnected ? "Disconnected and cleaned up" : "Cleanup not confirmed";
   const reason = result.reason_code ? ` Reason: ${result.reason_code}.` : '';
   elements.vpnTestDetail.textContent = `${result.message}${reason} Duration: ${(result.duration_ms / 1000).toFixed(1)} s.`;
+  if (diag) {
+    if (diag.attempts.length) elements.vpnTestDetail.textContent += " TCP attempts · " + diag.attempts.join(" → ") + ".";
+    if (diag.rx_bytes != null && diag.tx_bytes != null) {
+      elements.vpnTestDetail.textContent += " Tunnel traffic · RX " + diag.rx_bytes + " B · TX " + diag.tx_bytes + " B.";
+    }
+  }
   elements.vpnTestMessage.textContent = result.disconnected
     ? "Test finished. The temporary VPN connectivity is closed."
     : "Test finished, but cleanup was not confirmed.";
@@ -4068,7 +4087,8 @@ function checkpointTestProgress(phase, cancel) {
     AUTHENTICATING: "Complete sign-in and approve MFA",
     VALIDATING_TUNNEL: elements.vpnTestTunnelType.value === "ssl" ? "Checking SSL tunnel and device route" : "Checking IPsec, Office Mode and the device route",
     STABILITY_CHECK: "Monitoring the tunnel for 10 minutes. Keep this tab open.",
-    CHECKING_TARGET: "Checking TCP port 22",
+    WAITING_KEEPALIVE: "Waiting for an IPsec keepalive reply (up to 40 seconds)",
+    CHECKING_TARGET: "Checking TCP port 22 (up to three attempts)",
     TESTED: "Device reached",
     FAILED: "Test failed",
     CANCELLED: "Test cancelled",

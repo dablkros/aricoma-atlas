@@ -343,6 +343,26 @@ It compares host routes and resolver contents before and after the test.
 sudo bash /opt/aricoma-atlas/deployment/checkpoint/verify_isolation.sh
 ```
 
+### Connectivity test diagnostics
+
+For IPsec tests the worker waits up to 40 seconds for a keepalive reply after
+route verification. A missing reply stops the test before TCP. SSL skips this
+step. Each device check uses the assigned tunnel address and interface for
+up to three TCP/22 attempts, each limited to six seconds with two seconds
+between attempts. Losing the verified route, address or client stops retries.
+A refused connection and a timeout are separate results. An established tunnel
+with a failed device check still fails the overall test.
+
+The result and backend log retain the ordered outcomes and tunnel RX/TX byte
+deltas from route verification through the test, including keepalive traffic.
+These are interface totals and do not prove a specific target responded.
+Only validated fields are logged, never raw client output. To see the latest
+summaries on the Atlas VM, subject to backend log retention, run
+
+```bash
+sudo docker compose -p atlas-backend -f /opt/aricoma-atlas/.runtime/backend/docker-compose.yml logs --since 30m backend | grep 'checkpoint test finished'
+```
+
 ### Linux acceptance
 
 For an approved device use the optional **Check stability for 10 minutes** in

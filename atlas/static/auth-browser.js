@@ -225,7 +225,7 @@ async function watchAuthentication(run, onProgress = null, popup = null) {
         detach();
         disconnected = false;
         viewerError = '';
-        if (['VALIDATING_TUNNEL','CHECKING_TARGET','STABILITY_CHECK','TESTED','COLLECTING'].includes(info.state)) close();
+        if (['VALIDATING_TUNNEL','WAITING_KEEPALIVE','CHECKING_TARGET','STABILITY_CHECK','TESTED','COLLECTING'].includes(info.state)) close();
         if (!testing && ['FAILED','AUTH_TIMEOUT','CANCELLED'].includes(info.state)) {
           toast('VPN authentication · ' + info.state, 'warning');
           break;

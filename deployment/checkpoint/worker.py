@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import ipaddress
 import json
 from pathlib import Path
@@ -86,12 +87,91 @@ async def probe_target(target, address, interface):
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode("ascii") + b"\0")
         probe.bind((address, 0))
         probe.setblocking(False)
-        try:
-            async with asyncio.timeout(6):
-                await asyncio.get_running_loop().sock_connect(probe, (target, 22))
-        except (ConnectionRefusedError, TimeoutError):
-            (root / "target_failed").touch()
-            raise
+        async with asyncio.timeout(6):
+            await asyncio.get_running_loop().sock_connect(probe, (target, 22))
+
+
+def counters(interface):
+    try:
+        stats = Path("/sys/class/net") / interface / "statistics"
+        return tuple(int((stats / name).read_text()) for name in ("rx_bytes", "tx_bytes"))
+    except (OSError, ValueError):
+        return None
+
+
+async def test_connectivity(child, targets, interface, address, ipsec, stability):
+    start = counters(interface)
+    attempts = []
+    keepalive = "waiting" if ipsec else "not_applicable"
+
+    def record():
+        end = counters(interface)
+        data = {"keepalive": keepalive, "attempts": attempts}
+        if start and end and all(b >= a for a, b in zip(start, end)):
+            data.update(rx_bytes=end[0] - start[0], tx_bytes=end[1] - start[1])
+        tmp = root / "diagnostics.tmp"
+        tmp.write_text(json.dumps(data))
+        tmp.replace(root / "diagnostics")
+
+    def check():
+        if child.returncode is not None or not ready(targets, interface) or office_address(interface) != address:
+            raise ValueError("tunnel_lost")
+
+    async def probe():
+        for attempt in range(3):
+            if attempt:
+                await asyncio.sleep(2)
+            check()
+            try:
+                await probe_target(targets[0], address, interface)
+            except OSError as exc:
+                if isinstance(exc, TimeoutError):
+                    result = "timeout"
+                elif isinstance(exc, ConnectionRefusedError):
+                    result = "refused"
+                elif exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH):
+                    result = "unreachable"
+                else:
+                    raise
+                attempts.append(result)
+                record()
+                check()
+                if attempt == 2:
+                    (root / ("target_" + result)).touch()
+                    raise
+            else:
+                attempts.append("connected")
+                record()
+                check()
+                return
+
+    reply = root / "ka_reply"
+    try:
+        if ipsec:
+            (root / "waiting_keepalive").touch()
+            deadline = time.monotonic() + 40
+            while not reply.is_file():
+                if child.returncode is not None or time.monotonic() >= deadline:
+                    keepalive = "missing"
+                    (root / "keepalive_failed").touch()
+                    raise ValueError("keepalive_failed")
+                check()
+                await asyncio.sleep(.5)
+            keepalive = "confirmed"
+            (root / "waiting_keepalive").unlink(missing_ok=True)
+        record()
+        await probe()
+        if stability:
+            (root / "monitoring").touch()
+            await monitor(child, targets, interface, address, duration=600)
+            (root / "monitoring").unlink(missing_ok=True)
+            if ipsec and (not reply.is_file() or time.time() - reply.stat().st_mtime > 60):
+                keepalive = "stale"
+                (root / "keepalive_failed").touch()
+                raise ValueError("keepalive_failed")
+            await probe()
+    finally:
+        record()
 
 
 def allow_keepalive(interface):
@@ -304,18 +384,11 @@ async def run():
                 raise ValueError()
         address = office_address(interface)
         (root / "address").write_text(address)
-        await probe_target(targets[0], address, interface)
-        if child.returncode is not None or not ready(targets, interface) or office_address(interface) != address:
-            raise ValueError()
         try:
-            if config.get("stability_test"):
-                (root / "monitoring").touch()
-                await monitor(child, targets, interface, address, duration=600)
-                if profile.tunnel_type == "ipsec":
-                    reply = root / "ka_reply"
-                    if not reply.is_file() or time.time() - reply.stat().st_mtime > 60:
-                        (root / "keepalive_failed").touch()
-                        raise ValueError("keepalive_failed")
+            if config.get("connectivity_test"):
+                await test_connectivity(child, targets, interface, address,
+                                        profile.tunnel_type == "ipsec", config.get("stability_test"))
+            else:
                 await probe_target(targets[0], address, interface)
                 if child.returncode is not None or not ready(targets, interface) or office_address(interface) != address:
                     raise ValueError()
