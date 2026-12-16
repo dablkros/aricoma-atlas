@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Restricted SSH login shell and shared workstation transport. No command execution."""
 import base64
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -108,7 +109,12 @@ def pump(conn, source, sink, watch, timeout=145):
                     if len(buffer) != 2:
                         return False
                     receive = False
-                    conn.shutdown(socket.SHUT_WR)
+                    try:
+                        conn.shutdown(socket.SHUT_WR)
+                    except OSError as exc:
+                        # The callback may have closed before the browser's EOF arrived.
+                        if exc.errno != errno.ENOTCONN:
+                            raise
                 del buffer[:2+size]
     return True
 

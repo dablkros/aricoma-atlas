@@ -11,10 +11,10 @@ RUN tar -xzf /source/snx-rs-6.7.2.tar.gz --strip-components=1 && \
     strip target/release/snx-rs
 
 FROM python:3.13.16-slim-bookworm AS worker
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates socat iproute2 nftables libssl3 libstdc++6 libdbus-1-3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates socat iproute2 nftables netcat-openbsd libssl3 libstdc++6 libdbus-1-3 && rm -rf /var/lib/apt/lists/*
 COPY --from=snx-build /src/target/release/snx-rs /usr/local/bin/snx-rs
 COPY --from=snx-build /source/ /usr/share/doc/snx-rs/
-RUN set -eu; snx-rs --version | grep -F '6.7.2'; snx-rs --help >/tmp/help; \
+RUN set -eu; test -x /usr/bin/nc.openbsd; snx-rs --version | grep -F '6.7.2'; snx-rs --help >/tmp/help; \
  for opt in '-m, --mode' '-o, --login-type' '-s, --server-name' --client-logging-data --no-dns --log-level --tunnel-type --transport-type --ike-version; do grep -F -- "$opt" /tmp/help; done
 COPY deployment/vpn/snx-linux.json /etc/atlas/snx-linux.json
 COPY atlas/vpn/checkpoint.py deployment/checkpoint/worker.py deployment/checkpoint/local_browser.py /app/

@@ -227,6 +227,7 @@ class CheckpointCounters(BaseModel):
 
 
 class CheckpointMeasurement(CheckpointCounters):
+    method: Literal["tcp", "nc"] = "tcp"
     rx_before: int | None = Field(default=None, ge=0, lt=2**64)
     rx_after: int | None = Field(default=None, ge=0, lt=2**64)
     tx_before: int | None = Field(default=None, ge=0, lt=2**64)
@@ -244,7 +245,7 @@ class CheckpointRoute(BaseModel):
 
 class CheckpointDiagnostics(CheckpointCounters):
     keepalive: Literal["waiting", "confirmed", "missing", "stale", "not_applicable"]
-    attempts: list[Literal["connected", "timeout", "refused", "unreachable"]] = Field(max_length=6)
+    attempts: list[Literal["connected", "timeout", "refused", "unreachable", "nc_failed"]] = Field(max_length=6)
     route: CheckpointRoute | None = None
     keepalive_replies: int | None = Field(default=None, ge=0, lt=2**32)
     last_rtt_us: int | None = Field(default=None, ge=0, lt=2**63)

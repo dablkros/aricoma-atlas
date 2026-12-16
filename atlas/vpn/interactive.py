@@ -63,6 +63,9 @@ class Grant:
     attached: bool = False
     testing: bool = False
     stability_test: bool = False
+    debug_ticket: str | None = field(default=None, repr=False)
+    debug_command: bytes | None = None
+    debug_requested: int = 0
     closing: bool = False
     cleaned: bool = False
     last_poll: float = field(default_factory=time.monotonic)
@@ -93,6 +96,8 @@ class Grant:
             return "TESTED"
         if self.testing and (self.folder / "waiting_keepalive").exists():
             return "WAITING_KEEPALIVE"
+        if self.debug_ticket and (self.folder / "debug_ready").is_file():
+            return "DEBUG_READY"
         if self.testing and (self.folder / "monitoring").exists():
             return "STABILITY_CHECK"
         if self.testing and (self.folder / "address").exists():
@@ -169,6 +174,8 @@ def _lease(grant, targets):
     if grant.testing:
         # A legacy broker requires targets and therefore cannot start a collector for a test.
         payload["test_target"] = targets[0]
+        if grant.debug_ticket:
+            payload["debug"] = True
         if grant.stability_test:
             payload["stability_test"] = True
     else:
@@ -189,7 +196,17 @@ def _lease(grant, targets):
             audit.info("checkpoint opened run=%s admin=%s tenant=%s", grant.run, grant.user[0], connection.tenant_id)
             def signal_ready():
                 while not grant.closing:
-                    if grant.operator_ready.wait(.2):
+                    if grant.debug_ticket:
+                        with lock:
+                            command, grant.debug_command = grant.debug_command, None
+                        if command:
+                            try:
+                                control.sendall(command)
+                            except OSError:
+                                grant.cancelled.set()
+                                return
+                        time.sleep(.2)
+                    elif grant.operator_ready.wait(.2):
                         try:
                             control.sendall(b"ready\n")
                         except OSError:
@@ -242,7 +259,7 @@ def _diagnostics(folder):
 
 
 def _wait_ready(grant):
-    end = time.monotonic() + (1050 if grant.stability_test else (410 if grant.testing else 350))
+    end = time.monotonic() + (1050 if grant.stability_test or grant.debug_ticket else (410 if grant.testing else 350))
     while time.monotonic() < end:
         if grant.testing and time.monotonic() - grant.last_poll > 15:
             grant.cancelled.set()
@@ -297,6 +314,7 @@ def session(connection, targets):
 
 
 _STARTUP_FAILURES = {
+    "debug_expired": "checkpoint_debug_expired",
     "keepalive_failed": "checkpoint_keepalive_failed",
     "tun_unavailable": "checkpoint_tun_unavailable",
     "transport_mismatch": "checkpoint_transport_mismatch",
@@ -334,6 +352,7 @@ _STARTUP_FAILURES = {
 }
 
 _TEST_FAILURES = {
+    "checkpoint_debug_expired": ("worker", "The ten-minute diagnostic session ended."),
     "checkpoint_keepalive_failed": ("tunnel", "No recent IPsec keepalive reply was confirmed."),
     "checkpoint_tun_unavailable": ("worker", "The worker requires a usable /dev/net/tun. Check Linux TUN support on the Atlas VM."),
     "checkpoint_transport_mismatch": ("tunnel", "The VPN client selected an unexpected transport."),
@@ -430,8 +449,12 @@ def _run_test(grant: Grant, target: InteractiveTestTarget):
         duration_ms=int(1000 * (time.monotonic() - started)), failure_stage=stage,
         reason_code=reason, message=message, diagnostics=diagnostics,
     )
-    audit.info("checkpoint test finished run=%s status=%s cleaned=%s reason=%s transport=%s interface=%s "
-               "duration_ms=%s diagnostics=%s", grant.run, result.status, grant.cleaned, reason,
+    status = result.status
+    if grant.debug_ticket and grant.cleaned and reason in ("checkpoint_cancelled", "checkpoint_debug_expired"):
+        status = "closed"
+    audit.info("checkpoint %s finished run=%s status=%s cleaned=%s reason=%s transport=%s interface=%s "
+               "duration_ms=%s diagnostics=%s", "debug" if grant.debug_ticket else "test",
+               grant.run, status, grant.cleaned, reason,
                result.transport_type, result.tunnel_interface, result.duration_ms,
                diagnostics.model_dump_json(exclude_none=True) if diagnostics else "unavailable")
     with lock:
@@ -453,7 +476,12 @@ def start_connectivity_test(request: Request, target: InteractiveTestTarget, *, 
         raise AtlasError(503, "checkpoint_disabled", "Check Point is disabled on this host")
     if not user or request.headers.getlist("origin") != [origin]:
         raise AtlasError(403, "authentication_denied", "Use the approved HTTPS administrator session")
-    grant = Grant(secrets.token_hex(16), user, target.connection, None, testing=True, stability_test=stability_test)
+    return launch_test(user, target, stability_test=stability_test)
+
+
+def launch_test(user, target, *, stability_test=False, debug=False):
+    grant = Grant(secrets.token_hex(16), user, target.connection, None, testing=True,
+                  stability_test=stability_test, debug_ticket=secrets.token_hex(32) if debug else None)
     with lock:
         if any(g.result is None for g in active.values()):
             raise AtlasError(409, "vpn_test_busy", "Another Check Point session is in progress")
@@ -507,6 +535,10 @@ def local_sign_in(request: Request, run: str):
     grant = lookup(request, run)
     if not grant or request.headers.getlist("origin") != [os.environ.get("ATLAS_CHECKPOINT_ORIGIN")]:
         raise AtlasError(403, "authentication_denied", "Access denied")
+    return claim_local_link(grant)
+
+
+def claim_local_link(grant):
     with lock:
         if grant.local_claimed or grant.state() != "SSH_LINK":
             raise AtlasError(409, "link_unavailable", "No pending local sign-in")

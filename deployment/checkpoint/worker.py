@@ -144,7 +144,24 @@ def delta(before, after):
     return {k: after[k] - before[k] for k in before.keys() & after.keys() if after[k] >= before[k]}
 
 
-async def test_connectivity(child, targets, interface, address, ipsec, stability):
+async def netcat_check(target):
+    # Fixed executable, approved IPv4 and port only. Never return client output.
+    proc = await asyncio.create_subprocess_exec(
+        "/usr/bin/nc.openbsd", "-n", "-z", "-v", "-w", "6", str(ipaddress.IPv4Address(target)), "22",
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        async with asyncio.timeout(8):
+            return "connected" if await proc.wait() == 0 else "nc_failed"
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+
+
+async def test_connectivity(child, targets, interface, address, ipsec, stability, debug=False):
     start = sample(interface)
     attempts = []
     measurements = []
@@ -172,14 +189,18 @@ async def test_connectivity(child, targets, interface, address, ipsec, stability
         if child.returncode is not None or not ready(targets, interface) or office_address(interface) != address:
             raise ValueError("tunnel_lost")
 
-    async def probe():
-        for attempt in range(3):
+    async def probe(method="tcp"):
+        for attempt in range(1 if debug else 3):
             if attempt:
                 await asyncio.sleep(2)
             check()
             before = sample(interface)
             try:
-                await probe_target(targets[0], address, interface)
+                if method == "nc":
+                    result = await netcat_check(targets[0])
+                else:
+                    await probe_target(targets[0], address, interface)
+                    result = "connected"
             except OSError as exc:
                 failure = exc
                 if isinstance(exc, TimeoutError):
@@ -190,11 +211,9 @@ async def test_connectivity(child, targets, interface, address, ipsec, stability
                     result = "unreachable"
                 else:
                     raise
-            else:
-                result = "connected"
             after = sample(interface)
             attempts.append(result)
-            measurements.append(dict(rx_before=before.get("rx_bytes"), tx_before=before.get("tx_bytes"),
+            measurements.append(dict(method=method, rx_before=before.get("rx_bytes"), tx_before=before.get("tx_bytes"),
                                      rx_after=after.get("rx_bytes"), tx_after=after.get("tx_bytes"),
                                      **delta(before, after)))
             record(after)
@@ -219,6 +238,34 @@ async def test_connectivity(child, targets, interface, address, ipsec, stability
             keepalive = "confirmed"
             (root / "waiting_keepalive").unlink(missing_ok=True)
         record()
+        if debug:
+            # One request at a time. Neither input nor commands come from a shell.
+            deadline = time.monotonic() + 600
+            next_sample = 0
+            (root / "debug_ready").touch()
+            while time.monotonic() < deadline:
+                if time.monotonic() >= next_sample:
+                    check()
+                    if ipsec and (not reply.is_file() or time.time() - reply.stat().st_mtime > 60):
+                        keepalive = "stale"
+                        (root / "keepalive_failed").touch()
+                        raise ValueError("keepalive_failed")
+                    record()
+                    next_sample = time.monotonic() + 2
+                for method in ("tcp", "nc"):
+                    command = root / ("debug_" + method)
+                    if command.is_file():
+                        command.unlink()
+                        if len(attempts) >= 6:
+                            raise ValueError("debug_limit")
+                        try:
+                            async with asyncio.timeout(deadline - time.monotonic()):
+                                await probe(method)
+                        except TimeoutError:
+                            break
+                await asyncio.sleep(.2)
+            (root / "debug_expired").touch()
+            raise ValueError("debug_expired")
         await probe()
         if stability:
             (root / "monitoring").touch()
@@ -457,7 +504,7 @@ async def run():
         try:
             if config.get("connectivity_test"):
                 await test_connectivity(child, targets, interface, address,
-                                        profile.tunnel_type == "ipsec", config.get("stability_test"))
+                                        profile.tunnel_type == "ipsec", config.get("stability_test"), config.get("debug", False))
             else:
                 await probe_target(targets[0], address, interface)
                 if child.returncode is not None or not ready(targets, interface) or office_address(interface) != address:

@@ -12,10 +12,11 @@ function page(hash = '') {
       showModal() {this.open=true;}, close(){this.open=false;this.onclose();}};
   };
   const ctx = {window:{confirm:()=>true}, document:{getElementById,querySelectorAll:()=>[getElementById("vpn-import-browser")]}, URLSearchParams,
-    location:{protocol:'https:',hostname:'atlas.example.org',hash,pathname:'/'},
+    location:{protocol:'https:',hostname:'atlas.example.org',hash,pathname:'/',replace(url){ctx.redirect=url;}},
     history:{replaceState(){ctx.cleared=true;}},clearTimeout(){},setTimeout(){},
     async apiRequest(path, opts) {
       calls.push([path, opts?.body]);
+      if (path.endsWith('/debug/claim')) return {url:'https://vpn.example.org/'};
       if (path.endsWith('/begin')) return {code:'testcode',fingerprint:'host'};
       if (path.endsWith('/claim')) return {fingerprint:'mac'};
       return {ready:true,admin:'admin',account:hash?'atlasws-registered':null, online:!!hash};
@@ -26,6 +27,12 @@ function page(hash = '') {
 }
 const tick = () => new Promise(resolve=>setImmediate(resolve));
 (async()=>{
+  const debug=page('#atlas-debug='+'f'.repeat(64));
+  await tick();
+  debug.ctx.window.syncWorkstations(true);
+  assert.ok(debug.ctx.cleared);
+  assert.equal(debug.ctx.redirect,'https://vpn.example.org/');
+  assert.equal(debug.calls.filter(([p])=>p.endsWith('/debug/claim')).length,1);
   const a=page();
   a.el('settings').onclick();
   await tick();

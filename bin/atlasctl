@@ -39,6 +39,7 @@ Usage:
   sudo atlasctl zabbix logs [docker compose logs options]
   sudo atlasctl integrations cisco test
   sudo atlasctl vpn checkpoint-status
+  sudo atlasctl vpn debug CONNECTION_ID [--device-id ID]
   sudo atlasctl vpn list [--tenant-id ID]
   sudo atlasctl vpn show CONNECTION_ID
   sudo atlasctl vpn resolve --device-id ID [--tenant-id ID]
@@ -589,6 +590,15 @@ main() {
         vpn)
             shift
             case "${1:-}" in
+                debug)
+                    shift
+                    cd "$ATLAS_ROOT"
+                    # Use the caller's short-lived Atlas session, never the service identity.
+                    if [[ "${SUDO_USER:-root}" == root ]]; then
+                        exec "$PYTHON" scripts/vpn_debug.py "$@"
+                    fi
+                    exec runuser -u "$SUDO_USER" -- "$PYTHON" scripts/vpn_debug.py "$@"
+                    ;;
                 checkpoint-status)
                     systemctl is-active atlas-checkpoint.socket || true
                     systemctl is-active atlas-runtime-reconcile.timer || true

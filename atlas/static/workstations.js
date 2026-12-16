@@ -5,6 +5,11 @@
   const post = (action, body) => apiRequest(path + '/' + action, {method: 'POST', body});
   let current, timer, generation = 0;
   let incoming, signed = false;
+  let debugTicket;
+  if (/^#atlas-debug=[a-f0-9]{64}$/.test(location.hash)) {
+    debugTicket = location.hash.slice("#atlas-debug=".length);
+    history.replaceState(null, "", location.pathname);
+  }
   function labelBrowser(ws) {
     for (const option of document.querySelectorAll('#vpn-import-browser option[value="ssh"], #vpn-test-browser option[value="ssh"]')) {
       option.textContent = ws?.account ? 'Paired workstation · ' + (ws.name || ws.account) : 'This browser via SSH';
@@ -84,6 +89,15 @@
       }).catch(() => {});
     }
     signed = signedIn;
+    if (signedIn && debugTicket && location.protocol === 'https:') {
+      const ticket = debugTicket;
+      debugTicket = null;
+      if (window.confirm("Continue the VPN diagnostic session you started in atlasctl on this paired Mac?")) {
+        apiRequest("/api/v1/vpn/debug/claim", {method:"POST", body:{ticket}})
+          .then(result => location.replace(result.url))
+          .catch(() => toast("Sign-in unavailable. Check your Atlas account and the terminal session.", "warning"));
+      }
+    }
     if (signedIn && incoming) {
       const claim = incoming;
       incoming = null;

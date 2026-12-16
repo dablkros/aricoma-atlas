@@ -231,8 +231,11 @@ class VPNConnectivityTestService:
         device_id: int,
         target_port: int,
         request_id: str | None = None,
+        checkpoint_only: bool = False,
     ) -> VPNConnectivityTestResult | InteractiveTestTarget:
         connection = self.registry.get(connection_id)
+        if checkpoint_only and connection.driver != "checkpoint-snx":
+            raise VPNWorkerError("vpn_driver_not_testable", 409)
         if connection.driver == "checkpoint-snx":
             if connection.administrative_status != "enabled":
                 raise VPNWorkerError("connection_disabled", 409)

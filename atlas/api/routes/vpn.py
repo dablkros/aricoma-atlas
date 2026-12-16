@@ -4,6 +4,14 @@ import hashlib
 import hmac
 import json
 import logging
+import os
+import re
+import time
+
+from pydantic import BaseModel, ConfigDict, Field
+from atlas.api.operator_auth import SESSION_COOKIE, authenticated_principal
+from atlas.api.routes.workstations import session as browser_session
+from atlas.vpn import interactive
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
@@ -239,6 +247,105 @@ def validate_connection(connection_id: str, request: Request) -> dict:
     return _translate(
         lambda: request.app.state.dependencies.vpn.validate(connection_id)
     )
+
+
+class DebugTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    device_id: int = Field(gt=0)
+
+
+class DebugClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ticket: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def _cli_owner(request):
+    principal = authenticated_principal(request)
+    bearer = request.headers.get("authorization", "")
+    if (not principal or principal.role != "admin" or not bearer.startswith("Bearer ")
+            or request.headers.get("x-atlas-cli") != "1" or SESSION_COOKIE in request.cookies
+            or "origin" in request.headers):
+        raise AtlasError(403, "debug_denied", "Use an authenticated atlasctl administrator session.")
+    return principal.username, hashlib.sha256(bearer.encode()).digest()
+
+
+def _debug_session(request, run):
+    owner = _cli_owner(request)
+    with interactive.lock:
+        grant = interactive.active.get(run)
+        if not grant or not grant.debug_ticket or grant.user != owner:
+            raise AtlasError(403, "debug_denied", "No diagnostic session for this login.")
+        return grant
+
+
+@router.post("/connections/{connection_id}/debug", status_code=202)
+def start_debug(connection_id: str, body: DebugTarget, request: Request):
+    owner = _cli_owner(request)
+    if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", os.getenv("ATLAS_CHECKPOINT_ORIGIN", "")):
+        raise AtlasError(503, "checkpoint_disabled", "Configure the Atlas HTTPS origin.")
+    service = request.app.state.dependencies.vpn_test
+    if not service:
+        raise AtlasError(503, "vpn_worker_unavailable", "VPN worker unavailable.")
+    profile = _translate(lambda: service.registry.get(connection_id))
+    if profile.driver != "checkpoint-snx" or profile.checkpoint_browser != "ssh":
+        raise AtlasError(422, "debug_profile", "Select an enabled Check Point profile with paired sign-in.")
+    target = _test_translate(lambda: service.run(connection_id, device_id=body.device_id,
+                                                target_port=22, checkpoint_only=True,
+                                                request_id=get_request_id(request)))
+    if not isinstance(target, InteractiveTestTarget) or target.connection.checkpoint_browser != "ssh":
+        raise AtlasError(409, "debug_profile", "Refresh the Check Point profile.")
+    state = interactive.launch_test(owner, target, debug=True)
+    return {"run": state.operation_id, "target": target.address}
+
+
+@router.get("/debug/{run}")
+def debug_status(run: str, request: Request, response: Response):
+    grant = _debug_session(request, run)
+    response.headers["Cache-Control"] = "no-store"
+    grant.last_poll = time.monotonic()
+    state = grant.state()
+    data = {"state": state, **grant.tunnel_status()}
+    if state == "SSH_LINK":
+        data["signin"] = os.environ["ATLAS_CHECKPOINT_ORIGIN"] + "/#atlas-debug=" + grant.debug_ticket
+    if state == "FINISHED":
+        data.update(cleaned=grant.cleaned, reason=grant.result.reason_code, message=grant.result.message,
+                    diagnostics=grant.result.diagnostics)
+    elif state == "DEBUG_READY":
+        data["diagnostics"] = interactive._diagnostics(grant.folder)
+    return data
+
+
+@router.post("/debug/claim")
+def claim_debug(body: DebugClaim, request: Request):
+    admin, _, _ = browser_session(request)
+    with interactive.lock:
+        grant = next((g for g in interactive.active.values() if g.debug_ticket and g.user[0] == admin
+                      and hmac.compare_digest(g.debug_ticket, body.ticket)), None)
+    if not grant:
+        raise AtlasError(403, "debug_denied", "Check the Atlas administrator and sign-in link.")
+    return interactive.claim_local_link(grant)
+
+
+@router.post("/debug/{run}/probe/{method}")
+def debug_probe(run: str, method: str, request: Request):
+    grant = _debug_session(request, run)
+    if method not in ("tcp", "nc") or grant.state() != "DEBUG_READY":
+        raise AtlasError(409, "debug_not_ready", "Wait for the diagnostic tunnel.")
+    diag = interactive._diagnostics(grant.folder)
+    with interactive.lock:
+        if (not diag or grant.debug_requested != len(diag.attempts) or grant.debug_requested >= 6
+                or grant.state() != "DEBUG_READY"):
+            raise AtlasError(409, "debug_busy", "Probe pending or six checks already requested.")
+        grant.debug_command = b"n" if method == "nc" else b"p"
+        grant.debug_requested += 1
+        return {"attempt": grant.debug_requested}
+
+
+@router.delete("/debug/{run}")
+def stop_debug(run: str, request: Request):
+    grant = _debug_session(request, run)
+    grant.cancelled.set()
+    return {"ok": True}
 
 
 @router.post(

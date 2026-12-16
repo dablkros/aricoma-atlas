@@ -6,6 +6,44 @@ and assigns it to a NetBox Site. Test VPN and Prophylaxia resolve authorized
 management targets through the existing registry and NetBox integration.
 No per-customer `/etc/atlas/checkpoint.json` is required.
 
+## Manual comparison on the Atlas VM
+
+Deploy the updated backend, host broker, CLI and rebuilt worker together.
+Select the paired workstation in the Check Point profile and save it.
+Leave the paired Mac online. Use an interactive terminal on the Ubuntu VM.
+
+    sudo atlasctl vpn debug CONNECTION_ID
+
+Use the saved connection ID and select the assigned NetBox device by numeric ID.
+Alternatively append --device-id ID. The backend checks the Site, tenant, VRF
+and device before starting a disposable worker. Only one session can run.
+On the paired Mac, open the one-time Atlas link printed in the terminal,
+confirm the session as the same Atlas administrator and complete the usual
+identity provider sign-in. Keep the link private.
+
+After DEBUG_READY, enter these commands one at a time and wait for each result.
+
+    status
+    nc
+    tcp
+    status
+    quit
+
+The nc command runs OpenBSD netcat with numeric addresses, zero I/O mode
+and a six-second timeout. It uses the worker's routing table. The tcp command
+runs the Atlas Python probe bound to the tunnel interface and Office Mode IP.
+Both use the same authorized device on TCP port 22 without an SSH login.
+The worker firewall remains active. A connected result confirms a TCP
+connection only. nc_failed means netcat exited unsuccessfully. It does
+not identify a particular cause. Compare measurements by method and attempt.
+This console has no shell, arbitrary destinations or collector access.
+
+The worker accepts six probes total over a ten-minute diagnostic window.
+Exit with quit or Ctrl+C and check for cleanup confirmation. If the CLI
+stops polling for more than 15 seconds, the backend requests cancellation.
+If cleanup is uncertain, check sudo atlasctl vpn checkpoint-status.
+The backend logs the sanitized results under checkpoint debug finished.
+
 ## Tunnel and transport
 
 New Check Point SAML profiles use protocol ipsec, tunnel_type ipsec,

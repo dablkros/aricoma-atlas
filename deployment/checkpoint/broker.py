@@ -127,9 +127,14 @@ def lease(conn):
         except (OSError, KeyError, ValueError):
             conn.sendall(b"ssh_unconfigured\n")
             return
+    if validated.debug:
+        if not local or "workstation" not in profile or profile.get("gateway_address") in validated.targets:
+            conn.sendall(b"ssh_unconfigured\n")
+            return
+        profile["debug"] = True
     profile["stability_test"] = validated.stability_test
     profile["connectivity_test"] = testing
-    validation_timeout = 730 if validated.stability_test else (100 if testing else 45)
+    validation_timeout = 730 if validated.stability_test or validated.debug else (100 if testing else 45)
     targets = list(validated.targets)
     key = secrets.token_hex(16)
     folder = ROOT / key
@@ -186,7 +191,11 @@ def lease(conn):
                     mark_failed(folder)
             if select.select([conn], [], [], 0.25)[0]:
                 message = conn.recv(64)
-                if message == b"ready\n" and state == "browser":
+                if validated.debug and message in (b"n", b"p"):
+                    if not all((folder / name).is_file() for name in ("authenticated", "debug_ready")):
+                        return
+                    (folder / ("debug_nc" if message == b"n" else "debug_tcp")).touch(exist_ok=False)
+                elif message == b"ready\n" and state == "browser":
                     (folder / "operator-ready").touch(exist_ok=False)
                 else:
                     return

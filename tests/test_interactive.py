@@ -269,6 +269,48 @@ class InteractiveConnectivityTests(unittest.TestCase):
         self.start = "/v1/vpn/connections/example/test"
         self.body = {"device_id": 101, "target_port": 22}
 
+    def test_debug_grant_is_scoped_to_cli_session_and_netbox_device(self):
+        from scripts import vpn_debug
+        cli = TestClient(self.client.app, headers={"Authorization":"Bearer one", "X-Atlas-CLI":"1"})
+        path = "/v1/vpn/connections/example/debug"
+        body = {"device_id":101}
+        self.assertEqual(self.client.post(path, json=body).status_code, 403)
+        self.assertEqual(cli.post(path, json=body).status_code, 422)
+        self.client.patch("/v1/vpn/connections/example", json={"checkpoint_browser":"ssh"})
+        self.assertEqual(cli.post(path, json={"device_id":102}).status_code, 403)
+        self.assertEqual(cli.post(path, json=dict(body, target="192.0.2.1")).status_code, 422)
+        def get(suffix):
+            return cli.get("/v1/vpn/" + suffix).json()
+        with patch("builtins.input", return_value="101"):
+            self.assertEqual(vpn_debug.select_device(get, "example"), 101)
+        with patch.object(auth, "_run_test"):
+            response = cli.post(path, json=body)
+            self.assertEqual(response.status_code, 202, response.text)
+        run = response.json()["run"]
+        self.addCleanup(auth.active.pop, run, None)
+        grant = auth.active[run]
+        url = "/v1/vpn/debug/" + run
+        self.assertEqual(cli.get(url, headers={"Authorization":"Bearer two"}).status_code, 403)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(cli.post(url + "/probe/nc").status_code, 409)
+        grant.folder = self.root
+        claim = "/v1/vpn/debug/claim"
+        headers = {"x-forwarded-proto":"https"}
+        with patch.object(auth, "claim_local_link", return_value={"ok":True}) as link:
+            self.assertEqual(self.client.post(claim, headers=headers, json={"ticket":"0"*64}).status_code, 403)
+            self.assertEqual(self.client.post(claim, headers=headers, json={"ticket":grant.debug_ticket}).status_code, 200)
+            link.assert_called_once_with(grant)
+        (self.root / "debug_ready").touch()
+        (self.root / "diagnostics").write_text('{"keepalive":"confirmed","attempts":[]}')
+        self.assertEqual(cli.get(url).json()["state"], "DEBUG_READY")
+        self.assertEqual(cli.post(url + "/probe/shell").status_code, 409)
+        self.assertEqual(cli.post(url + "/probe/nc").status_code, 200)
+        self.assertEqual(grant.debug_command, b"n")
+        self.assertEqual(cli.post(url + "/probe/tcp").status_code, 409)
+        self.assertEqual(cli.delete(url).status_code, 200)
+        self.assertTrue(grant.cancelled.is_set())
+        self.static_worker.test.assert_not_called()
+
     def test_denied_before_lease(self):
         with patch.object(auth, "_run_test") as run:
             for changes, status in [({"device_id": 102}, 403), ({"target_port": 443}, 422)]:
@@ -282,6 +324,9 @@ class InteractiveConnectivityTests(unittest.TestCase):
             run.assert_not_called()
             self.static_worker.test.assert_not_called()
 
+    def test_debug_cli_broker_and_cleanup(self):
+        self.exercise("debug")
+
     def exercise(self, outcome):
         import json
         import runpy
@@ -290,8 +335,9 @@ class InteractiveConnectivityTests(unittest.TestCase):
         import time
         from unittest.mock import Mock
 
-        local = outcome == "ssh"
-        if local:
+        debug = outcome == "debug"
+        local = outcome == "ssh" or debug
+        if outcome == "ssh":
             self.body["stability_test"] = True
         if local:
             changed = self.client.patch("/v1/vpn/connections/example", json={"checkpoint_browser": "ssh"})
@@ -320,7 +366,13 @@ class InteractiveConnectivityTests(unittest.TestCase):
                         control_socket.bind(str(folder / "ssh/control"))
                 policy_data = json.loads((folder / "policy").read_text())
                 self.assertEqual(policy_data["targets"], ["192.168.1.10"])
-                self.assertEqual(policy_data["stability_test"], local)
+                self.assertEqual(policy_data["stability_test"], outcome == "ssh")
+                if debug:
+                    self.assertTrue(policy_data["debug"])
+                    (folder / "authenticated").touch()
+                    (folder / "address").write_text("192.0.2.5")
+                    (folder / "debug_ready").touch()
+                    (folder / "diagnostics").write_text('{"keepalive":"confirmed","attempts":[]}')
                 (folder / "filtered").touch()
             elif role == "browser":
                 self.assertEqual(network, "container:" + "a" * 64)
@@ -346,8 +398,43 @@ class InteractiveConnectivityTests(unittest.TestCase):
                                      browser="ssh" if local else "isolated", targets=list(request.targets)),
                                  runtime=lambda: Mock(),
                                  os=SimpleNamespace(chown=Mock()), docker=Mock(), cleanup=cleanup)
+        if debug:
+            lease.__globals__["ssh_accounts"] = lambda operator: {"workstation":"atlasws-paired"}
         thread = threading.Thread(target=broker, daemon=True)
         thread.start()
+        if debug:
+            import io
+            from scripts import vpn_debug
+            cli = TestClient(self.client.app, headers={"Authorization":"Bearer one","X-Atlas-CLI":"1"})
+            def call(path, method="GET", body=None):
+                res = cli.request(method, "/v1/vpn/" + path, json=body)
+                self.assertLess(res.status_code, 300, res.text)
+                data = res.json()
+                if "run" in data:
+                    self.addCleanup(auth.active.pop, data["run"], None)
+                if path.endswith("/probe/nc"):
+                    folder = folders[0]
+                    self.assertTrue((folder / "debug_ready").exists())
+                    for _ in range(100):
+                        if (folder / "debug_nc").is_file():
+                            break
+                        time.sleep(.02)
+                    self.assertTrue((folder / "debug_nc").is_file())
+                if method == "DELETE":
+                    (folders[0] / "done").touch()
+                return data
+            console = SimpleNamespace(select=lambda *_: ([1], [], []))
+            with (
+                patch.object(vpn_debug, "select", console),
+                patch("sys.stdin", io.StringIO("nc\nquit\n")),
+            ):
+                self.assertEqual(vpn_debug.run(call, "example", 101), 0)
+            thread.join(3)
+            self.assertFalse(errors)
+            self.assertFalse(folders[0].exists())
+            self.assertEqual(roles, ["worker"])
+            cleanup.assert_called_once()
+            return
         response = self.client.post(self.start, json=self.body)
         self.assertEqual(response.status_code, 202, response.text)
         operation = response.json()["operation_id"]
@@ -662,6 +749,48 @@ class CheckpointDiagnosticTests(unittest.IsolatedAsyncioTestCase):
             counters=Mock(side_effect=[(10, 20)] + [(16, 29)] * 24),
             ip=Mock(side_effect=FileNotFoundError),
         )
+
+    async def test_debug_waits_for_explicit_commands(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        env = self.run_test.__globals__
+        env["asyncio"].timeout = asyncio.timeout
+        env["netcat_check"] = AsyncMock(return_value="nc_failed")
+        (self.folder / "ka_reply").touch()
+        actions = iter(["tcp", "nc", None])
+        def advance(_):
+            self.assertTrue((self.folder / "debug_ready").exists())
+            method = next(actions)
+            if not method:
+                raise asyncio.CancelledError
+            (self.folder / ("debug_" + method)).touch()
+        self.sleep.side_effect = advance
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_test(*self.args, True, False, debug=True)
+        env["netcat_check"].assert_awaited_once_with("192.0.2.4")
+        diag = auth._diagnostics(self.folder)
+        self.assertEqual(diag.attempts, ["connected", "nc_failed"])
+        self.assertEqual([x.method for x in diag.measurements], ["tcp","nc"])
+
+    async def test_debug_expires_without_a_device_check(self):
+        from unittest.mock import Mock
+        env = self.run_test.__globals__
+        env["time"] = SimpleNamespace(monotonic=Mock(side_effect=[0, 601]))
+        with self.assertRaisesRegex(ValueError, "debug_expired"):
+            await self.run_test(*self.args, False, False, debug=True)
+        self.assertTrue((self.folder / "debug_expired").exists())
+        self.probe.assert_not_awaited()
+
+    async def test_nc_uses_fixed_arguments(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        env = self.run_test.__globals__
+        env["asyncio"] = asyncio
+        with patch.object(asyncio, "create_subprocess_exec", new_callable=AsyncMock) as spawn:
+            spawn.return_value = SimpleNamespace(wait=AsyncMock(return_value=0), returncode=0)
+            self.assertEqual(await env["netcat_check"]("192.0.2.4"), "connected")
+            self.assertEqual(spawn.call_args.args,
+                             ("/usr/bin/nc.openbsd","-n","-z","-v","-w","6","192.0.2.4","22"))
 
     async def test_numeric_snapshots_and_last_keepalive_survive_cleanup(self):
         from unittest.mock import Mock

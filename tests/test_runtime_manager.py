@@ -19,6 +19,17 @@ def module(name):
 
 
 class RuntimeManagerTests(unittest.TestCase):
+    def test_debug_is_only_for_one_interactive_target(self):
+        parse = module("request").Request.parse
+        base = dict(profile="example", tenant=1, admin="admin", gateway="vpn.example.org",
+                    port=443, job="test", debug=True)
+        test = dict(base, test_target="192.0.2.1")
+        self.assertTrue(parse(test).debug)
+        for invalid in (dict(test, debug=1), dict(test, stability_test=True),
+                        dict(base, discover=True), dict(base, targets=["192.0.2.1"])):
+            with self.assertRaises(ValueError):
+                parse(invalid)
+
     def test_existing_registry_migrates_atomically(self):
         import sqlite3
         from atlas.vpn.store import SQLiteVPNConnectionStore
