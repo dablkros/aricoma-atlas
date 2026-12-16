@@ -7,6 +7,7 @@ set -euo pipefail
 bin="$(mktemp -d "$RUNNER_TEMP/atlas-docker.XXXXXX")"
 ln -s "$(command -v docker)" "$bin/docker-real"
 install -m 0755 .github/scripts/ci-compose-pull.sh "$bin/docker"
+install -m 0755 .github/scripts/ci-pull-image.sh "$bin/atlas-ci-pull"
 echo "$bin" >> "$GITHUB_PATH"
 
 # Compose uses the original tag in both validation and integration jobs.

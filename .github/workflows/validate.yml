@@ -126,7 +126,7 @@ jobs:
             --build-arg PYTHON_BASE_IMAGE="$base" \
             .
 
-          docker run \
+          docker run --pull=never \
             --detach \
             --name atlas-backend-ci \
             --read-only \
@@ -477,7 +477,9 @@ jobs:
           config = load_platform_config()
           models = sorted({v["model"] for v in config["oxidized_platform_mapping"].values()})
           ruby = 'root = Gem::Specification.find_by_name("oxidized").full_gem_path; ARGV.each { |m| abort("Missing model: #{m}") unless File.file?(File.join(root, "lib/oxidized/model", "#{m}.rb")) }'
-          subprocess.run(["docker", "run", "--rm", "--entrypoint", "ruby", config["oxidized"]["image"], "-e", ruby, *models], check=True)
+          image = config["oxidized"]["image"]
+          subprocess.run(["atlas-ci-pull", image], check=True)
+          subprocess.run(["docker", "run", "--pull=never", "--rm", "--entrypoint", "ruby", image, "-e", ruby, *models], check=True)
           PY
 
       - name: Verify protected ingress with empty device inventory

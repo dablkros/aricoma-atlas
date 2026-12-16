@@ -16,6 +16,9 @@ class ComposeImageTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         shutil.copyfile(ROOT / ".github/scripts/ci-compose-pull.sh", self.root / "docker")
+        helper = self.root / "atlas-ci-pull"
+        shutil.copyfile(ROOT / ".github/scripts/ci-pull-image.sh", helper)
+        helper.chmod(0o700)
         self.script("sleep", 'echo "sleep $*" >>calls')
         self.script("docker-real", """
 echo "$*" >>calls
@@ -70,3 +73,17 @@ esac
     def test_unrelated_registry_stays_on_compose(self):
         calls = self.simulate("hub", "compose", "pull", images="registry.example/private:1")
         self.assertEqual(calls, ["compose config --images", "compose pull --policy missing"])
+
+    def test_driver_check_uses_fallback_before_running_ruby(self):
+        import yaml
+        workflow = yaml.safe_load((ROOT / ".github/workflows/validate.yml").read_text())
+        steps = workflow["jobs"]["oxidized-ingress-integration"]["steps"]
+        step = next(s["run"] for s in steps if "Gem::Specification" in s.get("run", ""))
+        self.assertLess(step.index('"atlas-ci-pull"'), step.index('"docker", "run", "--pull=never"'))
+        image = "docker.io/oxidized/oxidized:0.37.0"
+        subprocess.run(["./atlas-ci-pull", image], check=True, cwd=self.root,
+                       env=dict(os.environ, MODE="mirror", PATH=f"{self.root}:{os.environ['PATH']}"))
+        calls = (self.root / "calls").read_text().splitlines()
+        self.assertTrue(calls[1].startswith("pull docker.io/oxidized/oxidized@sha256:"))
+        self.assertEqual(calls[2], calls[1].replace("docker.io", "mirror.gcr.io"))
+        self.assertEqual(calls[3], "tag " + calls[2][5:] + " " + image)
