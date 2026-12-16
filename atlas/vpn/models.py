@@ -215,12 +215,40 @@ class VPNConnectivityTestRequest(BaseModel):
     target_port: int = Field(default=22, ge=1, le=65535)
 
 
-class CheckpointDiagnostics(BaseModel):
+class CheckpointCounters(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    keepalive: Literal["waiting", "confirmed", "missing", "stale", "not_applicable"]
-    attempts: list[Literal["connected", "timeout", "refused", "unreachable"]] = Field(max_length=6)
     rx_bytes: int | None = Field(default=None, ge=0, lt=2**64)
     tx_bytes: int | None = Field(default=None, ge=0, lt=2**64)
+    input_drop: int | None = Field(default=None, ge=0, lt=2**64)
+    output_drop: int | None = Field(default=None, ge=0, lt=2**64)
+    forward_drop: int | None = Field(default=None, ge=0, lt=2**64)
+    tcp_out: int | None = Field(default=None, ge=0, lt=2**64)
+    tcp_in: int | None = Field(default=None, ge=0, lt=2**64)
+
+
+class CheckpointMeasurement(CheckpointCounters):
+    rx_before: int | None = Field(default=None, ge=0, lt=2**64)
+    rx_after: int | None = Field(default=None, ge=0, lt=2**64)
+    tx_before: int | None = Field(default=None, ge=0, lt=2**64)
+    tx_after: int | None = Field(default=None, ge=0, lt=2**64)
+
+
+class CheckpointRoute(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    interface: Literal["snx-tun", "snx-xfrm"]
+    source: IPv4Address
+    prefix: int = Field(ge=0, le=32)
+    gateway: IPv4Address | None = None
+    mtu: int = Field(gt=0, le=65535)
+
+
+class CheckpointDiagnostics(CheckpointCounters):
+    keepalive: Literal["waiting", "confirmed", "missing", "stale", "not_applicable"]
+    attempts: list[Literal["connected", "timeout", "refused", "unreachable"]] = Field(max_length=6)
+    route: CheckpointRoute | None = None
+    keepalive_replies: int | None = Field(default=None, ge=0, lt=2**32)
+    last_rtt_us: int | None = Field(default=None, ge=0, lt=2**63)
+    measurements: list[CheckpointMeasurement] = Field(default_factory=list, max_length=6)
 
 
 class VPNConnectivityTestResult(BaseModel):

@@ -259,6 +259,10 @@ const elements = {
   vpnTestTarget: document.querySelector("#vpn-test-target"),
   vpnTestAddress: document.querySelector("#vpn-test-address"),
   vpnTestCleanup: document.querySelector("#vpn-test-cleanup"),
+  vpnTestDiagnostics: document.querySelector("#vpn-test-diagnostics"),
+  vpnTestRoute: document.querySelector("#vpn-test-route"),
+  vpnTestCounters: document.querySelector("#vpn-test-counters"),
+  vpnTestProbes: document.querySelector("#vpn-test-probes"),
   vpnTestDetail: document.querySelector("#vpn-test-detail"),
   vpnTestDomainReview: document.querySelector("#vpn-test-domain-review"),
   vpnTestDomain: document.querySelector("#vpn-test-domain"),
@@ -3730,6 +3734,8 @@ elements.vpnAssignmentConfirm.addEventListener("change", () => {
 });
 
 function resetVPNTestResult() {
+  elements.vpnTestDiagnostics.hidden = true;
+  elements.vpnTestDiagnostics.open = false;
   state.vpnDomainReview = null;
   elements.vpnTestDomainReview.hidden = true;
   elements.vpnTestDomain.value = "";
@@ -3790,7 +3796,41 @@ async function addVerifiedVPNDomain() {
 
 elements.vpnTestDomainAdd.addEventListener("click", addVerifiedVPNDomain);
 
+function renderCheckpointDiagnostics(result) {
+  const d = result.diagnostics;
+  const panel = elements.vpnTestDiagnostics;
+  panel.hidden = !d || !checkpointTestSelected();
+  if (panel.hidden) return;
+  const route = d.route;
+  const value = n => n ?? "—";
+  const pair = (a, b) => value(a) + " / " + value(b);
+  const bytes = (a, b) => value(a) + " → " + value(b);
+  const rows = elements.vpnTestProbes;
+  rows.replaceChildren();
+  rows.closest("table").hidden = !d.measurements?.length;
+  elements.vpnTestRoute.textContent = route
+    ? [route.source + "/" + route.prefix, route.interface, route.gateway ? "via " + route.gateway : "direct",
+       result.target_ip + ":" + result.target_port, "MTU " + route.mtu].join(" · ")
+    : "Detailed route unavailable";
+  const stats = ["Worker drops (out / in / forward) " + pair(d.output_drop, d.input_drop) + " / " + value(d.forward_drop),
+                 "TCP packets (out / in) " + pair(d.tcp_out, d.tcp_in)];
+  if (d.keepalive !== "not_applicable") {
+    const rtt = d.last_rtt_us == null ? "—" : (d.last_rtt_us / 1000).toFixed(2) + " ms";
+    stats.unshift("Keepalive replies " + value(d.keepalive_replies), "Last RTT " + rtt);
+  }
+  elements.vpnTestCounters.textContent = stats.join(" · ");
+  for (const [index, m] of (d.measurements || []).entries()) {
+    const row = rows.insertRow();
+    for (const item of [index + 1, d.attempts[index] || "—", bytes(m.rx_before, m.rx_after),
+                        bytes(m.tx_before, m.tx_after), pair(m.tcp_out, m.tcp_in), pair(m.output_drop, m.input_drop)]) {
+      row.insertCell().textContent = String(item);
+    }
+  }
+  panel.open = result.status === "failed";
+}
+
 function renderVPNConnectivityResult(result) {
+  renderCheckpointDiagnostics(result);
   if (result.reason_code === "checkpoint_destination_denied" && result.disconnected &&
       checkpointTestSelected() && result.connection_id === elements.vpnTestConnection.value) {
     state.vpnDomainReview = {id: result.connection_id, tenant: Number(elements.vpnTestTenant.value)};

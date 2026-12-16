@@ -11,11 +11,17 @@ class Element {
   }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   replaceChildren(...children) { this.options = children; this.value = children[0]?.value || ''; }
+  closest() { return this.table ||= {}; }
+  insertRow() {
+    const row = {cells:[], insertCell() { const cell = {}; this.cells.push(cell); return cell; }};
+    this.options.push(row);
+    return row;
+  }
   showModal() { this.open = true; }
   close() { this.open = false; }
 }
 
-const ids = ['Stability','TunnelType','Transport','IKE','IPsec','BrowserGroup','Browser','BrowserSave','DomainReview','Domain','DomainStatus','DomainAdd','PortHelp','Cancel','OTP','OTPCode','OTPSubmit','Open','Dialog','Close','Tenant','Connection','Site','Device','Port','Run','Message',
+const ids = ['Diagnostics','Route','Counters','Probes','Stability','TunnelType','Transport','IKE','IPsec','BrowserGroup','Browser','BrowserSave','DomainReview','Domain','DomainStatus','DomainAdd','PortHelp','Cancel','OTP','OTPCode','OTPSubmit','Open','Dialog','Close','Tenant','Connection','Site','Device','Port','Run','Message',
   'Activity','ActivityTitle','ActivityDetail','Result','ResultTitle','Status','Tunnel','Target','Address','Cleanup','Detail'];
 const elements = {};
 for (const id of ids) elements['vpnTest' + id] = new Element();
@@ -147,6 +153,16 @@ vm.runInContext(app.slice(start, end), context);
   assert.match(elements.vpnTestResultTitle.textContent, /Tunnel established/);
   assert.match(elements.vpnTestTarget.textContent, /refused/);
   assert.match(elements.vpnTestDetail.textContent, /RX 12 B · TX 34 B/);
+  Object.assign(context.probe.diagnostics, {
+    route:{source:"192.0.2.5", prefix:23, mtu:1400, interface:"snx-tun"},
+    keepalive_replies:2, last_rtt_us:14567, input_drop:0, output_drop:1,
+    measurements:[{rx_before:0,rx_after:12,tx_before:44,tx_after:78,tcp_out:2,tcp_in:0}],
+  });
+  vm.runInContext("renderVPNConnectivityResult(probe)", context);
+  assert.match(elements.vpnTestRoute.textContent, /192.0.2.5\/23 · snx-tun · direct/);
+  assert.match(elements.vpnTestCounters.textContent, /Last RTT 14.57 ms/);
+  assert.deepEqual(elements.vpnTestProbes.options[0].cells.map(c => c.textContent),
+                   ["1","timeout","0 → 12","44 → 78","2 \/ 0","— \/ —"]);
   context.probe.failure_stage = "tunnel";
   context.probe.diagnostics = {keepalive:"missing", attempts:[]};
   vm.runInContext("renderVPNConnectivityResult(probe)", context);

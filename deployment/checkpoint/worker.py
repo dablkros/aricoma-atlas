@@ -99,16 +99,71 @@ def counters(interface):
         return None
 
 
+def firewall_counts():
+    # Only read the disposable worker table. Never export raw rules or packet data.
+    try:
+        table = subprocess.check_output(["nft", "-j", "list", "table", "inet", "atlas"],
+                                        text=True, timeout=1, stderr=subprocess.DEVNULL)
+        counts = {}
+        for entry in json.loads(table)["nftables"]:
+            rule = entry.get("rule", {})
+            label = rule.get("comment")
+            if label in ("input_drop", "output_drop", "forward_drop", "tcp_out", "tcp_in"):
+                for expr in rule["expr"]:
+                    if "counter" in expr:
+                        counts[label] = counts.get(label, 0) + expr["counter"]["packets"]
+        return counts
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def route_snapshot(target, address, interface):
+    # Reproduce the socket's explicit Office Mode bind and SO_BINDTODEVICE.
+    try:
+        route = json.loads(ip("-j", "-4", "route", "get", target, "from", address,
+                              "oif", interface, "ipproto", "tcp", "dport", "22"))[0]
+        if route["dev"] != interface:
+            return None
+        info = json.loads(ip("-j", "-4", "addr", "show", "dev", interface))[0]
+        prefix = next(a["prefixlen"] for a in info["addr_info"] if a["local"] == address)
+        return dict(interface=interface, source=address, prefix=prefix, mtu=info["mtu"],
+                    gateway=str(ipaddress.IPv4Address(route["gateway"])) if route.get("gateway") else None)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError, StopIteration):
+        return None
+
+
+def sample(interface):
+    result = firewall_counts()
+    traffic = counters(interface)
+    if traffic:
+        result.update(rx_bytes=traffic[0], tx_bytes=traffic[1])
+    return result
+
+
+def delta(before, after):
+    return {k: after[k] - before[k] for k in before.keys() & after.keys() if after[k] >= before[k]}
+
+
 async def test_connectivity(child, targets, interface, address, ipsec, stability):
-    start = counters(interface)
+    start = sample(interface)
     attempts = []
+    measurements = []
+    route = route_snapshot(targets[0], address, interface)
+    reply = root / "ka_reply"
     keepalive = "waiting" if ipsec else "not_applicable"
 
-    def record():
-        end = counters(interface)
-        data = {"keepalive": keepalive, "attempts": attempts}
-        if start and end and all(b >= a for a, b in zip(start, end)):
-            data.update(rx_bytes=end[0] - start[0], tx_bytes=end[1] - start[1])
+    def record(snapshot=None):
+        data = dict(keepalive=keepalive, attempts=attempts, measurements=measurements,
+                    route=route, **delta(start, sample(interface) if snapshot is None else snapshot))
+        if ipsec:
+            try:
+                count, rtt = map(int, reply.read_text().split())
+                data.update(keepalive_replies=count, last_rtt_us=rtt)
+            except FileNotFoundError:
+                if keepalive == "missing":
+                    data["keepalive_replies"] = 0
+            except (OSError, ValueError):
+                pass  # Older images only have the presence marker.
         tmp = root / "diagnostics.tmp"
         tmp.write_text(json.dumps(data))
         tmp.replace(root / "diagnostics")
@@ -122,9 +177,11 @@ async def test_connectivity(child, targets, interface, address, ipsec, stability
             if attempt:
                 await asyncio.sleep(2)
             check()
+            before = sample(interface)
             try:
                 await probe_target(targets[0], address, interface)
             except OSError as exc:
+                failure = exc
                 if isinstance(exc, TimeoutError):
                     result = "timeout"
                 elif isinstance(exc, ConnectionRefusedError):
@@ -133,19 +190,21 @@ async def test_connectivity(child, targets, interface, address, ipsec, stability
                     result = "unreachable"
                 else:
                     raise
-                attempts.append(result)
-                record()
-                check()
-                if attempt == 2:
-                    (root / ("target_" + result)).touch()
-                    raise
             else:
-                attempts.append("connected")
-                record()
-                check()
+                result = "connected"
+            after = sample(interface)
+            attempts.append(result)
+            measurements.append(dict(rx_before=before.get("rx_bytes"), tx_before=before.get("tx_bytes"),
+                                     rx_after=after.get("rx_bytes"), tx_after=after.get("tx_bytes"),
+                                     **delta(before, after)))
+            record(after)
+            check()
+            if result == "connected":
                 return
+            if attempt == 2:
+                (root / ("target_" + result)).touch()
+                raise failure
 
-    reply = root / "ka_reply"
     try:
         if ipsec:
             (root / "waiting_keepalive").touch()
@@ -181,19 +240,28 @@ def allow_keepalive(interface):
     addr = ipaddress.IPv4Address((root / "ka_peer").read_text())
     if addr.is_unspecified or addr.is_loopback or addr.is_multicast or addr.is_link_local:
         raise ValueError("invalid_keepalive_peer")
-    rule = f'add rule inet atlas output meta skuid 0 oifname "{interface}" ip daddr {addr} udp dport 18234 accept'
+    rule = f'insert rule inet atlas output meta skuid 0 oifname "{interface}" ip daddr {addr} udp dport 18234 accept'
     subprocess.run(["nft", "-f", "-"], input=rule + "\n", check=True, text=True, timeout=4)
 
 
 def protect(config, targets, interfaces):
-    lines = ["table inet atlas {", "chain input { type filter hook input priority 0; policy drop; iifname lo accept; ct state established,related accept; udp sport { 500, 4500 } accept; ip protocol esp accept; }", "chain forward { type filter hook forward priority 0; policy drop; }",
+    lines = ["table inet atlas {", "chain input { type filter hook input priority 0; policy drop;"]
+    if config.get("connectivity_test"):
+        for interface in set(interfaces):
+            if interface not in ("snx-tun", "snx-xfrm"):
+                raise ValueError("invalid_interface")
+            for addr in targets:
+                # Count replies before conntrack filtering, without accepting them.
+                lines.append(f'iifname "{interface}" ip saddr {ipaddress.IPv4Address(addr)} tcp sport 22 counter comment "tcp_in"')
+    lines.extend(['iifname lo accept; ct state established,related accept; udp sport { 500, 4500 } accept; ip protocol esp accept; counter drop comment "input_drop"; }',
+             'chain forward { type filter hook forward priority 0; policy drop; counter drop comment "forward_drop"; }',
              "chain output { type filter hook output priority -150; policy drop;",
              f'meta skuid 0 oifname "eth0" ip daddr {ipaddress.IPv4Address(config["gateway_address"])} tcp dport {int(config.get("port", 443))} accept',
              f'meta skuid 0 oifname "eth0" ip daddr {ipaddress.IPv4Address(config["gateway_address"])} udp dport {{ 500, 4500 }} accept',
              f'meta skuid 0 oifname "eth0" ip daddr {ipaddress.IPv4Address(config["gateway_address"])} ip protocol esp accept',
              "meta skuid 0 oifname lo accept", "oifname lo ip daddr 127.0.0.1 tcp dport 7779 meta skuid 12001 accept",
              "oifname lo ip saddr 127.0.0.1 tcp sport 5900 meta skuid 12001 accept",
-             "oifname lo ip daddr 127.0.0.1 tcp dport 5900 meta skuid 12001 accept"]
+             "oifname lo ip daddr 127.0.0.1 tcp dport 5900 meta skuid 12001 accept"])
     for host, address in config["hosts"].items():
         hostname(host)
         addr = ipaddress.IPv4Address(address)
@@ -205,7 +273,9 @@ def protect(config, targets, interfaces):
             raise ValueError("invalid_interface")
         for addr in targets:
             for uid in (0, 12002):
-                lines.append(f'meta skuid {uid} oifname "{interface}" ip daddr {ipaddress.IPv4Address(addr)} tcp dport 22 accept')
+                verdict = 'counter accept comment "tcp_out"' if uid == 0 and config.get("connectivity_test") else "accept"
+                lines.append(f'meta skuid {uid} oifname "{interface}" ip daddr {ipaddress.IPv4Address(addr)} tcp dport 22 {verdict}')
+    lines.append('counter drop comment "output_drop"')
     subprocess.run(["nft", "-f", "-"], input="\n".join(lines + ["}", "}",""]),
                    check=True, text=True, timeout=4)
 

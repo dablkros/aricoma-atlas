@@ -79,7 +79,7 @@
          let result: anyhow::Result<Box<dyn VpnTunnel + Send>> = match self.esp_transport {
 --- a/crates/snxcore/src/tunnel/ipsec/keepalive.rs
 +++ b/crates/snxcore/src/tunnel/ipsec/keepalive.rs
-@@ -77,4 +77,7 @@
+@@ -77,7 +77,11 @@
              // packets out of the physical adapter in plaintext.
              udp.bind_to_tunnel(&self.tunnel_device)?;
 +            // Atlas: authorize the negotiated inner peer before the first keepalive.
@@ -87,9 +87,16 @@
 +            std::fs::rename("/lease/ka.tmp", "/lease/ka_peer")?;
          }
 
-@@ -105,4 +108,5 @@
+         let mut num_failures = 0;
++        let mut reply_count: u64 = 0;
+
+         if let Some(delay) = self.initial_delay {
+@@ -105,4 +109,8 @@
                              let _ = tx.send(TunnelEvent::Rtt(rtt)).await;
                          }
-+                        std::fs::write("/lease/ka_reply", b"1")?;
++                        reply_count += 1;
++                        let sample = format!("{} {}", reply_count, rtt.as_micros());
++                        std::fs::write("/lease/ka_reply.tmp", sample)?;
++                        std::fs::rename("/lease/ka_reply.tmp", "/lease/ka_reply")?;
                          num_failures = 0;
                      } else {

@@ -363,6 +363,36 @@ summaries on the Atlas VM, subject to backend log retention, run
 sudo docker compose -p atlas-backend -f /opt/aricoma-atlas/.runtime/backend/docker-compose.yml logs --since 30m backend | grep 'checkpoint test finished'
 ```
 
+#### Compare the standalone Linux client
+
+In **Test VPN → Network diagnostics**, use the same authorized target for both
+clients. The route snapshot uses the source and device bound by the worker.
+While the standalone Linux VPN is connected, run this dependency-free Python
+helper on that client. Use the actual target and Atlas values from the result.
+The addresses and MTU below are examples. For a route via a gateway also supply
+`--atlas-gateway` with that IPv4 address. The script can be copied by itself.
+
+```bash
+python3 deployment/checkpoint/compare_route.py 198.51.100.10 \
+  --atlas-source 192.0.2.5/23 --atlas-interface snx-tun --atlas-mtu 1400
+```
+
+The helper reads iproute2 JSON for the local TCP/22 route and interface.
+It sends no probe and makes no configuration changes. A shared prefix does
+not establish equal permissions. Compare the selected interface and source,
+prefix length, next hop and MTU. The worker keeps DNS changes disabled and
+tests an IPv4 literal.
+
+The worker reports the number of IPsec keepalive replies and the last RTT
+in microseconds (milliseconds in the UI). Each TCP attempt records byte
+counters before and after the connect. TCP out counts packets accepted by
+the worker for the selected target. TCP in counts packets from that target
+on source port 22 before input filtering, including possible resets. These
+counts can include retransmissions. Drops are totals across each worker
+chain, so they cannot identify a specific dropped flow. Missing observations
+are shown as a dash. Logs include the selected source and next hop. Redact
+internal addresses before sharing them outside the operations team.
+
 ### Linux acceptance
 
 For an approved device use the optional **Check stability for 10 minutes** in

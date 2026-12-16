@@ -892,6 +892,19 @@
             <div><dt>Cleanup</dt><dd id="vpn-test-cleanup">Not checked</dd></div>
           </dl>
           <p id="vpn-test-detail" class="operator-result"></p>
+          <details id="vpn-test-diagnostics" hidden>
+            <summary>Network diagnostics</summary>
+            <p id="vpn-test-route"></p>
+            <p id="vpn-test-counters"></p>
+            <div class="vpn-probe-scroll">
+              <table>
+                <caption>TCP checks · Bytes before and after each attempt</caption>
+                <thead><tr><th>Attempt</th><th>Result</th><th>RX (B)</th><th>TX (B)</th><th>TCP out / in</th><th>Drops out / in</th></tr></thead>
+                <tbody id="vpn-test-probes"></tbody>
+              </table>
+            </div>
+            <p>TCP counts cover the selected target on port 22. Drops cover the entire worker. Tunnel bytes include keepalives. A dash means no measurement.</p>
+          </details>
           <div id="vpn-test-domain-review" hidden>
             <p>Verify the domain with the customer’s identity administrator before adding it. A gateway redirect alone does not establish trust.</p>
             <div class="field-group">

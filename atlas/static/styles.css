@@ -1450,6 +1450,13 @@ textarea[aria-invalid="true"] {
 .vpn-import-review[hidden] { display: none; }
 .vpn-import-actions { display: flex; flex-wrap: wrap; gap: .6rem; justify-content: flex-end; margin-top: 1.2rem; }
 .vpn-test-shell { max-width: 980px; }
+#vpn-test-diagnostics { margin-top: .8rem; font-size: .88rem; font-variant-numeric: tabular-nums; }
+#vpn-test-diagnostics summary { cursor: pointer; font-weight: 700; }
+#vpn-test-diagnostics p { margin: .55rem 0; overflow-wrap: anywhere; }
+.vpn-probe-scroll { overflow-x: auto; }
+.vpn-probe-scroll table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+.vpn-probe-scroll caption { text-align: left; padding: .5rem 0; }
+.vpn-probe-scroll :is(th,td) { text-align: left; padding: .5rem; border-bottom: 1px solid var(--line); }
 .vpn-test-result { margin-top: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 14px; background: var(--blue-soft); }
 .vpn-test-otp { margin-top: 1rem; padding: 1rem; border: 1px solid var(--warning); border-radius: 14px; background: var(--warning-soft); }
 .vpn-test-otp h3, .vpn-test-otp p { margin: .2rem 0; }

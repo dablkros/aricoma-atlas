@@ -234,8 +234,8 @@ def _diagnostics(folder):
         fd = os.open(folder / "diagnostics", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
             meta = os.fstat(fd)
-            if stat.S_ISREG(meta.st_mode) and meta.st_size <= 512:
-                return CheckpointDiagnostics.model_validate_json(stream.read(513))
+            if stat.S_ISREG(meta.st_mode) and meta.st_size <= 4096:
+                return CheckpointDiagnostics.model_validate_json(stream.read(4097))
     except (OSError, ValueError):
         pass
     return None
@@ -433,7 +433,7 @@ def _run_test(grant: Grant, target: InteractiveTestTarget):
     audit.info("checkpoint test finished run=%s status=%s cleaned=%s reason=%s transport=%s interface=%s "
                "duration_ms=%s diagnostics=%s", grant.run, result.status, grant.cleaned, reason,
                result.transport_type, result.tunnel_interface, result.duration_ms,
-               diagnostics.model_dump_json() if diagnostics else "unavailable")
+               diagnostics.model_dump_json(exclude_none=True) if diagnostics else "unavailable")
     with lock:
         grant.result = result
 

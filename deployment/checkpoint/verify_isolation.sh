@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path('atlas/vpn').resolve()))
 import fcntl
 import select
 import struct
-from worker import protect, ready, tun_available
+from worker import protect, ready, tun_available, firewall_counts, route_snapshot
 
 def ip(*args):
     subprocess.run(['ip', *args], check=True)
@@ -65,7 +65,14 @@ with socket.socket() as v4, socket.socket(socket.AF_INET6) as v6:
         target = '198.51.100.10'
         if not ready([target], 'snx-tun'):
             raise SystemExit('Worker did not recognize the synthetic TUN route')
-        protect({'hosts': {}, 'gateway_address': '192.0.2.1'}, ['192.0.2.10', target], ('snx-tun',))
+        path = route_snapshot(target, '198.51.100.1', 'snx-tun')
+        if not path or path['prefix'] != 24:
+            raise SystemExit('Bound route diagnostics missing')
+        protect({'connectivity_test': True, 'hosts': {}, 'gateway_address': '192.0.2.1'}, ['192.0.2.10', target], ('snx-tun',))
+        if reachable(0, target) or firewall_counts().get("tcp_out", 0) < 1:
+            raise SystemExit('Missing authorized test packet counter')
+        while select.select([tun], [], [], .1)[0]:
+            tun.read(65535)
         # No peer responds. Verify only the authorized collector SYN reaches TUN.
         if reachable(12002, target):
             raise SystemExit('Unexpected fixture connection')
@@ -85,6 +92,8 @@ with socket.socket() as v4, socket.socket(socket.AF_INET6) as v6:
         for address in ('192.0.2.10', '::1'):
             if reachable(uid, address):
                 raise SystemExit('Traffic escaped the session policy')
+    if firewall_counts().get('output_drop', 0) < 4:
+        raise SystemExit('Missing worker drop counters')
 PY
 test "$before" = "$(ip -j route show table main)"
 test "$dns_before" = "$(sha256sum /etc/resolv.conf)"

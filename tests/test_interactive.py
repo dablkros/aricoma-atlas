@@ -514,6 +514,15 @@ class WorkerProbeTests(unittest.IsolatedAsyncioTestCase):
             module["allow_keepalive"]("snx-tun")
             rule = env["subprocess"].run.call_args.kwargs["input"]
             self.assertIn('skuid 0 oifname "snx-tun" ip daddr 192.0.2.1 udp dport 18234', rule)
+            self.assertTrue(rule.startswith("insert rule inet atlas output "))
+            module["protect"]({"gateway_address":"192.0.2.1","hosts":{}, "connectivity_test":True},
+                              ["192.0.2.10"], ["snx-tun"])
+            nft = env["subprocess"].run.call_args.kwargs["input"]
+            self.assertIn('tcp dport 22 counter accept comment "tcp_out"', nft)
+            self.assertIn('tcp sport 22 counter comment "tcp_in"', nft)
+            self.assertNotIn('tcp sport 22 counter accept', nft)
+            self.assertEqual(nft.count("counter drop"), 3)
+            self.assertEqual(nft.count("policy drop"), 3)
 
     async def test_stability_monitor_stops_on_route_loss_or_client_exit(self):
         import runpy
@@ -650,8 +659,41 @@ class CheckpointDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.run_test.__globals__.update(
             root=self.folder, asyncio=SimpleNamespace(sleep=self.sleep), probe_target=self.probe,
             ready=Mock(return_value=True), office_address=Mock(return_value=self.args[-1]),
-            counters=Mock(side_effect=[(10, 20)] + [(16, 29)] * 10),
+            counters=Mock(side_effect=[(10, 20)] + [(16, 29)] * 24),
+            ip=Mock(side_effect=FileNotFoundError),
         )
+
+    async def test_numeric_snapshots_and_last_keepalive_survive_cleanup(self):
+        from unittest.mock import Mock
+        env = self.run_test.__globals__
+        env["ip"] = Mock(side_effect=[
+            '[{"dev":"snx-tun","gateway":"192.0.2.1"}]',
+            '[{"mtu":1350,"addr_info":[{"local":"192.0.2.5","prefixlen":23}]}]',
+        ])
+        env["counters"] = Mock(side_effect=[(0,0), (12,24), (12,24), (20,42), (20,42)])
+        env["firewall_counts"] = Mock(side_effect=[{"tcp_out":0}] * 3 + [{"tcp_out":2}] * 2)
+        (self.folder / "ka_reply").write_text("2 34567")
+        await self.run_test(*self.args, True, False)
+        data = auth._diagnostics(self.folder)
+        self.assertEqual((data.keepalive_replies, data.last_rtt_us), (2, 34567))
+        self.assertEqual(str(data.route.source), "192.0.2.5")
+        self.assertEqual(data.route.mtu, 1350)
+        self.assertEqual(data.route.prefix, 23)
+        sample = data.measurements[0]
+        self.assertEqual((sample.rx_before, sample.rx_after, sample.tx_bytes, sample.tcp_out), (12, 20, 18, 2))
+        self.assertIsNone(sample.input_drop)
+
+    def test_only_fixed_nft_counters_are_recorded(self):
+        from unittest.mock import patch
+        import json
+        env = self.run_test.__globals__
+        rules = [{"rule": {"comment": name, "expr": [{"counter":{"packets": count}}, {"drop":None}]}}
+                 for name, count in (("output_drop", 5), ("tcp_in", 0), ("private", 15), ("tcp_in", 1))]
+        with patch("subprocess.check_output", return_value=json.dumps({"nftables":rules})):
+            self.assertEqual(env["firewall_counts"](), {"output_drop":5, "tcp_in":1})
+        with patch("subprocess.check_output", side_effect=FileNotFoundError):
+            self.assertEqual(env["firewall_counts"](), {})
+        self.assertEqual(env["delta"]({"tx_bytes":9}, {"tx_bytes":2}), {})
 
     async def test_reply_required_and_transient_errors_retried(self):
         import errno
@@ -675,6 +717,7 @@ class CheckpointDiagnosticTests(unittest.IsolatedAsyncioTestCase):
             await self.run_test(*self.args, True, False)
         self.probe.assert_not_awaited()
         self.assertEqual(auth._diagnostics(self.folder).keepalive, "missing")
+        self.assertEqual(auth._diagnostics(self.folder).keepalive_replies, 0)
         self.assertTrue((self.folder / "keepalive_failed").exists())
 
     async def test_ssl_no_keepalive_and_bounded_refusal(self):
@@ -700,6 +743,18 @@ class CheckpointDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.run_test.__globals__["monitor"] = AsyncMock()
         await self.run_test(*self.args, True, True)
         self.assertEqual(auth._diagnostics(self.folder).attempts, ["connected", "connected"])
+
+    def test_offline_linux_comparison_uses_selected_source(self):
+        from ipaddress import IPv4Address, IPv4Interface
+        from deployment.checkpoint import compare_route
+        routes = [{"dev":"snx-tun", "prefsrc":"192.0.2.3"},
+                  {"mtu":1400, "addr_info":[{"local":"192.0.2.3","prefixlen":23}]}]
+        with patch.object(compare_route, "ip", side_effect=routes) as ip:
+            local = compare_route.local_route(IPv4Address("198.51.100.10"))
+        self.assertEqual(ip.call_count, 2)
+        atlas = dict(local, source=IPv4Interface("192.0.3.4/23"), mtu=1350)
+        rows = compare_route.compare(local, atlas)
+        self.assertEqual([row[-1] for row in rows], ["same", "different address, same prefix", "same", "different"])
 
     def test_worker_cannot_supply_arbitrary_log_text(self):
         path = self.folder / "diagnostics"
