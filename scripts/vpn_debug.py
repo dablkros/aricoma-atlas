@@ -140,10 +140,39 @@ def select_device(call, profile):
     return int(value)
 
 
+def describe_packets(sample):
+    packets = sample.get("packets") or {}
+    if not packets:
+        print("Detailed packet counters unavailable.")
+        return
+    if sample.get("traffic_last_known"):
+        print("Tunnel byte totals are the last available sample.")
+    if "rx56" in packets:
+        print("56-byte IPv4 packets on the tunnel:", packets["rx56"],
+              "ICMP:", packets.get("rx56_icmp", "?"), "TCP:", packets.get("rx56_tcp", "?"),
+              "UDP:", packets.get("rx56_udp", "?"), "dropped:", packets.get("rx56_drop", "?"))
+    for name, count in packets.items():
+        match = re.fullmatch(r"icmp56_(\d+)_(\d+)", name)
+        if count and match:
+            kind, code = map(int, match.groups())
+            label = {(3, 0): "network unreachable", (3, 1): "host unreachable",
+                     (3, 3): "port unreachable", (3, 4): "fragmentation needed",
+                     (3, 9): "network administratively prohibited",
+                     (3, 10): "host administratively prohibited",
+                     (3, 13): "communication administratively prohibited",
+                     (11, 0): "TTL exceeded"}.get((kind, code), "see ICMP registry")
+            print(f"56-byte ICMP type {kind}, code {code} ({label}), count {count}")
+    if packets.get("rx56_icmp"):
+        print("56-byte ICMP errors quoting the selected target TCP/22:",
+              packets.get("rx56_icmp_quotes_target", "?"),
+              "56-byte ICMP packets dropped:", packets.get("rx56_icmp_drop", "?"))
+
+
 def show(data):
     diag = data.get("diagnostics") or {}
     print("Transport", data.get("transport_type"), data.get("tunnel_interface"))
     print(json.dumps(diag, indent=2))
+    describe_packets(diag)
 
 
 def interact(call, path):
@@ -168,6 +197,8 @@ def interact(call, path):
                 print("10 minutes maximum. Six checks total. Commands: nc, tcp, status, quit")
                 print("debug> ", end="", flush=True)
             elif phase == "FINISHED":
+                if data.get("diagnostics"):
+                    show(data)
                 if data["reason"] == "checkpoint_ssh_unconfigured":
                     print(data["message"], "No worker started. No cleanup needed.")
                     print("For manual SSH, enable ATLAS_CHECKPOINT_CLI=1 and set ATLAS_CHECKPOINT_SSH_USER during installation.")
@@ -184,7 +215,9 @@ def interact(call, path):
             count = completed
             pending = False
             samples = diag.get("measurements") or []
-            print(diag["attempts"][-1], json.dumps(samples[-1] if samples else {}))
+            sample = samples[-1] if samples else {}
+            print(diag["attempts"][-1], json.dumps(sample))
+            describe_packets(sample)
             print("debug> ", end="", flush=True)
         if not select.select([sys.stdin], [], [], 1)[0]:
             continue

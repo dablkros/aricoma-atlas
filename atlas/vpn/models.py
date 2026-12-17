@@ -224,6 +224,15 @@ class CheckpointCounters(BaseModel):
     forward_drop: int | None = Field(default=None, ge=0, lt=2**64)
     tcp_out: int | None = Field(default=None, ge=0, lt=2**64)
     tcp_in: int | None = Field(default=None, ge=0, lt=2**64)
+    packets: dict[str, int] | None = None
+
+    @field_validator("packets")
+    @classmethod
+    def validate_packet_counts(cls, value):
+        from atlas.vpn.checkpoint import DEBUG_COUNTERS
+        if value is not None and any(k not in DEBUG_COUNTERS or not 0 <= v < 2**64 for k, v in value.items()):
+            raise ValueError("Invalid diagnostic packet counter")
+        return value
 
 
 class CheckpointMeasurement(CheckpointCounters):
@@ -244,6 +253,7 @@ class CheckpointRoute(BaseModel):
 
 
 class CheckpointDiagnostics(CheckpointCounters):
+    traffic_last_known: bool | None = None
     keepalive: Literal["waiting", "confirmed", "missing", "stale", "not_applicable"]
     attempts: list[Literal["connected", "timeout", "refused", "unreachable", "nc_failed"]] = Field(max_length=6)
     route: CheckpointRoute | None = None

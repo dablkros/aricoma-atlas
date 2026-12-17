@@ -888,6 +888,70 @@ class CheckpointDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((sample.rx_before, sample.rx_after, sample.tx_bytes, sample.tcp_out), (12, 20, 18, 2))
         self.assertIsNone(sample.input_drop)
 
+    def test_debug_rules_are_observation_only(self):
+        import re
+        from atlas.vpn.checkpoint import DEBUG_COUNTERS
+        env = self.run_test.__globals__
+        config = dict(gateway_address="192.0.2.1", hosts={}, connectivity_test=True)
+        with patch("subprocess.run") as run:
+            def rules(debug):
+                env["protect"](dict(config, debug=debug), self.args[1], ["snx-tun", "snx-xfrm"])
+                return run.call_args.kwargs["input"]
+            basic, debug = rules(False), rules(True)
+            self.assertNotIn("rx56", basic)
+            self.assertEqual([x for x in debug.splitlines() if x in basic.splitlines()], basic.splitlines())
+            self.assertLess(debug.index('"rx56_icmp"'), debug.index("ct state"))
+            self.assertLess(debug.index("ct state"), debug.index('"rx56_icmp_drop"'))
+            self.assertLess(debug.index('"rx56_icmp_drop"'), debug.index('"input_drop"'))
+            self.assertIn('@th,192,32 == 0xc0000204 @th,240,16 == 22', debug)
+            for line in debug.splitlines():
+                if line not in basic.splitlines():
+                    self.assertNotRegex(line, r"\b(accept|drop|reject|log|queue)\b")
+            (self.folder / "ka_peer").write_text("192.0.2.1")
+            env["allow_keepalive"]("snx-tun", True)
+            ka = run.call_args.kwargs["input"]
+            self.assertEqual(ka.count("accept"), 1)
+            self.assertIn('oifname "snx-tun" ip daddr 192.0.2.1 udp dport 18234 counter accept', ka)
+            self.assertTrue(DEBUG_COUNTERS <= set(re.findall(r'comment "([^"]+)"', debug + ka)))
+
+    async def test_debug_icmp_measurement_and_cli(self):
+        from unittest.mock import Mock
+        from scripts.vpn_debug import describe_packets
+        env = self.run_test.__globals__
+        initial = dict(rx56=0, rx56_icmp=0, icmp56_3_13=0, rx56_icmp_drop=0,
+                       rx56_icmp_quotes_target=0, tcp_syn_out=2, icmp56_3_4=0)
+        final = dict(initial, rx56=1, rx56_icmp=1, icmp56_3_13=1, rx56_icmp_drop=1,
+                     rx56_icmp_quotes_target=1, tcp_syn_out=8)
+        env["firewall_counts"] = Mock(side_effect=[initial.copy() for _ in range(3)] + [final.copy(), final])
+        env["counters"] = Mock(side_effect=[(40,40)] * 3 + [(96,400), None])
+        await self.run_test(*self.args, False, False)
+        data = auth._diagnostics(self.folder)
+        self.assertTrue(data.traffic_last_known)
+        self.assertEqual((data.rx_bytes, data.tx_bytes), (56, 360))
+        sample = data.measurements[0]
+        self.assertEqual(sample.packets["tcp_syn_out"], 6)
+        self.assertNotIn("icmp56_3_4", sample.packets)
+        self.assertEqual(sample.packets["rx56_icmp_quotes_target"], 1)
+        with patch("builtins.print") as output:
+            describe_packets(sample.model_dump())
+        self.assertIn("type 3, code 13 (communication administratively prohibited)", str(output.call_args_list))
+
+    def test_six_detailed_samples_remain_bounded_and_validated(self):
+        import json
+        from atlas.vpn.checkpoint import DEBUG_COUNTERS
+        path = self.folder / "diagnostics"
+        packets = dict.fromkeys(DEBUG_COUNTERS, 2**64 - 1)
+        data = dict(keepalive="confirmed", attempts=["timeout"] * 6,
+                    measurements=[dict(packets=packets)] * 6, packets=packets)
+        path.write_text(json.dumps(data))
+        self.assertGreater(path.stat().st_size, 4096)
+        self.assertEqual(len(auth._diagnostics(self.folder).measurements), 6)
+        for invalid in ({"private": 1}, {"rx56": -1}, {"rx56": True}, {"rx56": 2**64}):
+            path.write_text(json.dumps(dict(data, packets=invalid)))
+            self.assertIsNone(auth._diagnostics(self.folder))
+        path.write_text(json.dumps(data) + " " * 32768)
+        self.assertIsNone(auth._diagnostics(self.folder))
+
     def test_only_fixed_nft_counters_are_recorded(self):
         from unittest.mock import patch
         import json

@@ -254,8 +254,12 @@ def _diagnostics(folder):
         fd = os.open(folder / "diagnostics", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
             meta = os.fstat(fd)
-            if stat.S_ISREG(meta.st_mode) and meta.st_size <= 4096:
-                return CheckpointDiagnostics.model_validate_json(stream.read(4097))
+            # Six probes and a session total, with bounded numeric packet counters.
+            limit = 32 * 1024
+            if stat.S_ISREG(meta.st_mode) and meta.st_size <= limit:
+                raw = stream.read(limit + 1)
+                if len(raw) <= limit:
+                    return CheckpointDiagnostics.model_validate_json(raw)
     except (OSError, ValueError):
         pass
     return None

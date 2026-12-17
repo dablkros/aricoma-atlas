@@ -95,6 +95,40 @@ stops polling for more than 15 seconds, the backend requests cancellation.
 If cleanup is uncertain, check sudo atlasctl vpn checkpoint-status.
 The backend logs the sanitized results under checkpoint debug finished.
 
+### Diagnosing a 56-byte RX increase
+
+After rebuilding the worker, the following optional Linux self-test runs in
+an offline Docker namespace. It injects two synthetic ICMP errors into a
+temporary TUN and checks that only one quotes the selected TCP port.
+
+    sudo bash /opt/aricoma-atlas/deployment/checkpoint/verify_debug.sh
+
+Each nc or tcp result contains packet deltas for that probe. Status includes
+totals since route validation. Missing counters mean unavailable measurements.
+The categories overlap. Do not add them together.
+
+- rx56 counts individual IPv4 packets with total length 56 on tunnel input.
+  A 56-byte RX delta alone can also represent multiple packets.
+- rx56_tcp, rx56_udp and rx56_icmp classify those packets before input filtering.
+  rx56_drop and rx56_icmp_drop count those reaching the final drop.
+- icmp_TYPE_CODE and icmp56_TYPE_CODE identify observed IPv4 ICMP types
+  0, 3, 5, 8, 11 and 12 with common codes. Zero buckets are omitted.
+  Type 3 code 13 indicates administrative prohibition. Code 4 indicates
+  fragmentation needed. See the [IANA registry](https://www.iana.org/assignments/icmp-parameters/icmp-parameters.xhtml).
+- rx56_icmp_quotes_target checks an ICMP error for a quoted IPv4 TCP packet
+  addressed to the approved device on port 22, with standard 20-byte IPv4
+  header and zero fragment offset. A match does not identify the firewall
+  or prove which connection generated the error.
+- tcp_syn_out, tcp_synack_in, tcp_rst_in and tcp_drop cover the selected target.
+  nat_t_in/out count UDP/4500 traffic with the gateway, including non-ESP traffic.
+  keepalive_in/out count UDP/18234 with the negotiated peer. keepalive_drop
+  counts worker output drops to UDP/18234. Only keepalive_replies confirms
+  client processing. When traffic_last_known is true the interface went away
+  or stats became unreadable and byte totals use the last valid sample.
+
+Only numeric counts are recorded by these rules. No payload, packet log
+or change to the worker accept policy is required.
+
 ## Tunnel and transport
 
 New Check Point SAML profiles use protocol ipsec, tunnel_type ipsec,

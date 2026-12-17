@@ -15,6 +15,22 @@ METHOD = re.compile(r" *\[[^\r\n]{0,256}\]: (" + LOGIN + r") \(([^()\r\n]{1,512}
 METADATA = "/etc/atlas/snx-linux.json"
 
 
+# Shared, fixed vocabulary for the worker and the backend. No packet text.
+ICMP_CODES = {0: 1, 3: 16, 5: 4, 8: 1, 11: 2, 12: 3}
+ICMP_LABELS = {
+    f"{prefix}_{kind}_{code}"
+    for prefix in ("icmp", "icmp56")
+    for kind, count in ICMP_CODES.items() for code in range(count)
+}
+DEBUG_COUNTERS = ICMP_LABELS | {
+    "tcp_syn_out", "tcp_synack_in", "tcp_rst_in", "tcp_drop",
+    "icmp_in", "icmp_drop", "icmp_unreachable", "icmp_admin_prohibited",
+    "icmp_fragmentation_needed", "keepalive_in", "keepalive_out", "keepalive_drop",
+    "nat_t_in", "nat_t_out", "rx56", "rx56_tcp", "rx56_udp", "rx56_icmp",
+    "rx56_drop", "rx56_icmp_drop", "rx56_icmp_quotes_target",
+}
+
+
 class CheckpointError(Exception):
     """Only stable error codes may cross the worker boundary."""
 

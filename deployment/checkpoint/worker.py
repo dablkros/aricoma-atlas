@@ -8,6 +8,7 @@ import socket
 import subprocess
 import time
 
+from checkpoint import DEBUG_COUNTERS, ICMP_CODES, ICMP_LABELS
 from checkpoint import CheckpointError, DestinationDenied, Profile, challenge, discover, process, hostname
 
 root = Path("/lease")
@@ -108,7 +109,7 @@ def firewall_counts():
         for entry in json.loads(table)["nftables"]:
             rule = entry.get("rule", {})
             label = rule.get("comment")
-            if label in ("input_drop", "output_drop", "forward_drop", "tcp_out", "tcp_in"):
+            if label in DEBUG_COUNTERS or label in ("input_drop", "output_drop", "forward_drop", "tcp_out", "tcp_in"):
                 for expr in rule["expr"]:
                     if "counter" in expr:
                         counts[label] = counts.get(label, 0) + expr["counter"]["packets"]
@@ -144,6 +145,15 @@ def delta(before, after):
     return {k: after[k] - before[k] for k in before.keys() & after.keys() if after[k] >= before[k]}
 
 
+def diagnostic_delta(before, after):
+    values = delta(before, after)
+    packets = {key: values.pop(key) for key in sorted(values.keys() & DEBUG_COUNTERS)}
+    if packets:
+        # Keep zeros for headline counters, omit unused ICMP type/code buckets.
+        values["packets"] = {k: v for k, v in packets.items() if v or k not in ICMP_LABELS}
+    return values
+
+
 async def netcat_check(target):
     # Fixed executable, approved IPv4 and port only. Never return client output.
     proc = await asyncio.create_subprocess_exec(
@@ -169,9 +179,16 @@ async def test_connectivity(child, targets, interface, address, ipsec, stability
     reply = root / "ka_reply"
     keepalive = "waiting" if ipsec else "not_applicable"
 
+    last_traffic = {}
+
     def record(snapshot=None):
+        current = sample(interface) if snapshot is None else snapshot
         data = dict(keepalive=keepalive, attempts=attempts, measurements=measurements,
-                    route=route, **delta(start, sample(interface) if snapshot is None else snapshot))
+                    route=route, **diagnostic_delta(start, current))
+        if "rx_bytes" in data and "tx_bytes" in data:
+            last_traffic.update(rx_bytes=data["rx_bytes"], tx_bytes=data["tx_bytes"])
+        elif last_traffic:
+            data.update(last_traffic, traffic_last_known=True)
         if ipsec:
             try:
                 count, rtt = map(int, reply.read_text().split())
@@ -215,7 +232,7 @@ async def test_connectivity(child, targets, interface, address, ipsec, stability
             attempts.append(result)
             measurements.append(dict(method=method, rx_before=before.get("rx_bytes"), tx_before=before.get("tx_bytes"),
                                      rx_after=after.get("rx_bytes"), tx_after=after.get("tx_bytes"),
-                                     **delta(before, after)))
+                                     **diagnostic_delta(before, after)))
             record(after)
             check()
             if result == "connected":
@@ -228,7 +245,11 @@ async def test_connectivity(child, targets, interface, address, ipsec, stability
         if ipsec:
             (root / "waiting_keepalive").touch()
             deadline = time.monotonic() + 40
+            ticks = 0
             while not reply.is_file():
+                if debug and ticks % 4 == 0:
+                    record()
+                ticks += 1
                 if child.returncode is not None or time.monotonic() >= deadline:
                     keepalive = "missing"
                     (root / "keepalive_failed").touch()
@@ -280,30 +301,84 @@ async def test_connectivity(child, targets, interface, address, ipsec, stability
         record()
 
 
-def allow_keepalive(interface):
+def allow_keepalive(interface, debug=False):
     # snx-rs 6.7.2 binds this inner UDP flow to its tunnel. Never allow it on eth0.
     if interface not in ("snx-tun", "snx-xfrm"):
         raise ValueError("invalid_interface")
     addr = ipaddress.IPv4Address((root / "ka_peer").read_text())
     if addr.is_unspecified or addr.is_loopback or addr.is_multicast or addr.is_link_local:
         raise ValueError("invalid_keepalive_peer")
-    rule = f'insert rule inet atlas output meta skuid 0 oifname "{interface}" ip daddr {addr} udp dport 18234 accept'
+    verdict = 'counter accept comment "keepalive_out"' if debug else "accept"
+    rule = f'insert rule inet atlas output meta skuid 0 oifname "{interface}" ip daddr {addr} udp dport 18234 {verdict}'
+    if debug:
+        rule += (f'\ninsert rule inet atlas input iifname "{interface}" ip saddr {addr} '
+                 'udp sport 18234 counter comment "keepalive_in"')
     subprocess.run(["nft", "-f", "-"], input=rule + "\n", check=True, text=True, timeout=4)
 
 
+def debug_input(dev, target):
+    # Non-terminal observation rules, including ICMP errors from intermediate routers.
+    tcp = f'{dev} ip saddr {target} tcp sport 22'
+    yield f'{tcp} tcp flags & (syn | ack) == (syn | ack) counter comment "tcp_synack_in"'
+    yield f'{tcp} tcp flags & rst == rst counter comment "tcp_rst_in"'
+    yield f'{dev} ip protocol icmp counter comment "icmp_in"'
+    yield f'{dev} icmp type 3 counter comment "icmp_unreachable"'
+    yield f'{dev} icmp type 3 icmp code {{ 9, 10, 13 }} counter comment "icmp_admin_prohibited"'
+    yield f'{dev} icmp type 3 icmp code 4 counter comment "icmp_fragmentation_needed"'
+    yield f'{dev} ip length 56 counter comment "rx56"'
+    for proto in ("tcp", "udp", "icmp"):
+        yield f'{dev} ip length 56 ip protocol {proto} counter comment "rx56_{proto}"'
+    # RFC 792: 8-byte ICMP header followed by the original IPv4 header.
+    # Require IHL=5, fragment offset zero and TCP before matching the quoted
+    # destination and port. Only the match count leaves the kernel.
+    yield (f'{dev} ip length 56 icmp type {{ 3, 5, 11, 12 }} '
+           '@th,64,8 == 0x45 @th,112,16 & 0x1fff == 0 @th,136,8 == 6 '
+           f'@th,192,32 == 0x{int(target):08x} @th,240,16 == 22 '
+           'counter comment "rx56_icmp_quotes_target"')
+    for kind, count in ICMP_CODES.items():
+        for code in range(count):
+            match = f'icmp type {kind} icmp code {code}'
+            yield f'{dev} {match} counter comment "icmp_{kind}_{code}"'
+            yield f'{dev} ip length 56 {match} counter comment "icmp56_{kind}_{code}"'
+
+
 def protect(config, targets, interfaces):
+    debug = config.get("debug", False)
+    interfaces = set(interfaces)
+    if debug and (not config.get("connectivity_test") or len(targets) != 1):
+        raise ValueError("invalid_debug")
     lines = ["table inet atlas {", "chain input { type filter hook input priority 0; policy drop;"]
     if config.get("connectivity_test"):
-        for interface in set(interfaces):
+        for interface in interfaces:
             if interface not in ("snx-tun", "snx-xfrm"):
                 raise ValueError("invalid_interface")
             for addr in targets:
                 # Count replies before conntrack filtering, without accepting them.
                 lines.append(f'iifname "{interface}" ip saddr {ipaddress.IPv4Address(addr)} tcp sport 22 counter comment "tcp_in"')
-    lines.extend(['iifname lo accept; ct state established,related accept; udp sport { 500, 4500 } accept; ip protocol esp accept; counter drop comment "input_drop"; }',
+    gateway = ipaddress.IPv4Address(config["gateway_address"])
+    if debug:
+        target = ipaddress.IPv4Address(targets[0])
+        lines.append(f'iifname "eth0" ip saddr {gateway} udp sport 4500 counter comment "nat_t_in"')
+        for interface in interfaces:
+            lines.extend(debug_input(f'iifname "{interface}"', target))
+    lines.append('iifname lo accept; ct state established,related accept; udp sport { 500, 4500 } accept; ip protocol esp accept;')
+    if debug:
+        # Only packets which missed all existing accepts reach these counters.
+        for interface in interfaces:
+            dev = f'iifname "{interface}"'
+            lines.extend([f'{dev} ip length 56 counter comment "rx56_drop"',
+                          f'{dev} ip length 56 ip protocol icmp counter comment "rx56_icmp_drop"',
+                          f'{dev} ip protocol icmp counter comment "icmp_drop"',
+                          f'{dev} ip saddr {target} tcp sport 22 counter comment "tcp_drop"'])
+    lines.extend(['counter drop comment "input_drop"; }',
              'chain forward { type filter hook forward priority 0; policy drop; counter drop comment "forward_drop"; }',
-             "chain output { type filter hook output priority -150; policy drop;",
-             f'meta skuid 0 oifname "eth0" ip daddr {ipaddress.IPv4Address(config["gateway_address"])} tcp dport {int(config.get("port", 443))} accept',
+             "chain output { type filter hook output priority -150; policy drop;"])
+    if debug:
+        lines.append(f'oifname "eth0" ip daddr {gateway} udp dport 4500 counter comment "nat_t_out"')
+        for interface in interfaces:
+            lines.append(f'meta skuid 0 oifname "{interface}" ip daddr {target} tcp dport 22 '
+                         'tcp flags & (syn | ack) == syn counter comment "tcp_syn_out"')
+    lines.extend([f'meta skuid 0 oifname "eth0" ip daddr {ipaddress.IPv4Address(config["gateway_address"])} tcp dport {int(config.get("port", 443))} accept',
              f'meta skuid 0 oifname "eth0" ip daddr {ipaddress.IPv4Address(config["gateway_address"])} udp dport {{ 500, 4500 }} accept',
              f'meta skuid 0 oifname "eth0" ip daddr {ipaddress.IPv4Address(config["gateway_address"])} ip protocol esp accept',
              "meta skuid 0 oifname lo accept", "oifname lo ip daddr 127.0.0.1 tcp dport 7779 meta skuid 12001 accept",
@@ -315,13 +390,15 @@ def protect(config, targets, interfaces):
         if not addr.is_global or addr.is_multicast:
             raise ValueError()
         lines.append(f'meta skuid 12001 oifname "eth0" ip daddr {addr} tcp dport 443 accept')
-    for interface in set(interfaces):
+    for interface in interfaces:
         if interface not in ("snx-xfrm", "snx-tun"):
             raise ValueError("invalid_interface")
         for addr in targets:
             for uid in (0, 12002):
                 verdict = 'counter accept comment "tcp_out"' if uid == 0 and config.get("connectivity_test") else "accept"
                 lines.append(f'meta skuid {uid} oifname "{interface}" ip daddr {ipaddress.IPv4Address(addr)} tcp dport 22 {verdict}')
+    if debug:
+        lines.append('udp dport 18234 counter comment "keepalive_drop"')
     lines.append('counter drop comment "output_drop"')
     subprocess.run(["nft", "-f", "-"], input="\n".join(lines + ["}", "}",""]),
                    check=True, text=True, timeout=4)
@@ -492,7 +569,7 @@ async def run():
                             if not (root / "ka_peer").is_file():
                                 await asyncio.sleep(.2)
                                 continue
-                            allow_keepalive(interface)
+                            allow_keepalive(interface, config.get("debug", False))
                         break
                 except (subprocess.SubprocessError, KeyError, IndexError):
                     pass
