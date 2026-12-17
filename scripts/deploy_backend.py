@@ -862,11 +862,11 @@ def prepare_runtime(
         if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", origin):
             raise ValueError("Invalid Check Point origin")
         environment["ATLAS_CHECKPOINT_ORIGIN"] = origin
-        volumes.append("/run/atlas-checkpoint:/run/atlas-checkpoint:ro")
-    elif CHECKPOINT_CLI.is_file():
+    if CHECKPOINT_CLI.is_file():
         if network["listen_address"] != "127.0.0.1" or network["host_port"] != 8081:
             raise ValueError("Check Point CLI requires the loopback backend at 127.0.0.1:8081")
         environment["ATLAS_CHECKPOINT_CLI"] = "1"
+    if "ATLAS_CHECKPOINT_CLI" in environment or "ATLAS_CHECKPOINT_ORIGIN" in environment:
         volumes.append("/run/atlas-checkpoint:/run/atlas-checkpoint:ro")
     service_networks = {"openbao": {}, "netbox": {}, "vpn_control": {}}
     external_networks = {

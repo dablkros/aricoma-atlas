@@ -356,6 +356,20 @@ class InteractiveConnectivityTests(unittest.TestCase):
     def test_debug_cli_broker_and_cleanup(self):
         self.exercise("debug")
 
+    def test_manual_ssh_with_existing_https_origin(self):
+        with patch.dict(os.environ, ATLAS_CHECKPOINT_CLI="1", ATLAS_CHECKPOINT_ORIGIN=self.origin):
+            self.exercise("manual")
+
+    def test_missing_ssh_account_does_not_report_cleanup_failure(self):
+        from scripts import vpn_debug
+        from unittest.mock import Mock
+        call = Mock(return_value=dict(state="FINISHED", reason="checkpoint_ssh_unconfigured",
+                                      cleaned=False, message="SSH unavailable"))
+        with patch("builtins.print") as output:
+            self.assertEqual(vpn_debug.interact(call, "debug/test"), 1)
+        self.assertIn("No worker started", str(output.call_args_list))
+        self.assertNotIn("Cleanup confirmed", str(output.call_args_list))
+
     def test_cli_only_manual_ssh_callback_and_cleanup(self):
         with patch.dict(os.environ, ATLAS_CHECKPOINT_ORIGIN="", ATLAS_CHECKPOINT_CLI="1"):
             self.exercise("manual")

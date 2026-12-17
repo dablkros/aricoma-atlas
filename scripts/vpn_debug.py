@@ -168,7 +168,11 @@ def interact(call, path):
                 print("10 minutes maximum. Six checks total. Commands: nc, tcp, status, quit")
                 print("debug> ", end="", flush=True)
             elif phase == "FINISHED":
-                print(data["message"], "Cleanup confirmed:", data["cleaned"])
+                if data["reason"] == "checkpoint_ssh_unconfigured":
+                    print(data["message"], "No worker started. No cleanup needed.")
+                    print("For manual SSH, enable ATLAS_CHECKPOINT_CLI=1 and set ATLAS_CHECKPOINT_SSH_USER during installation.")
+                else:
+                    print(data["message"], "Cleanup confirmed:", data["cleaned"])
                 return 0 if data["cleaned"] and data["reason"] == "checkpoint_debug_expired" else 1
             previous = phase
         if phase != "DEBUG_READY":

@@ -22,7 +22,10 @@ From the updated source checkout on the VM, enable the mode once.
 
 The root-owned cli-only flag and SSH login persist across updates.
 Use sudo ATLAS_CHECKPOINT_CLI=0 ./update.sh to disable CLI-only mode.
-A configured Atlas HTTPS service or checkpoint-origin takes precedence.
+With the flag set, atlasctl vpn debug uses direct Check Point sign-in even
+when Atlas HTTPS is already configured. Web sessions retain their HTTPS
+origin and browser protections. Without the flag, CLI debug on an HTTPS
+deployment uses the paired workstation and a one-time Atlas link.
 With CLI-only enabled, deployment builds the native worker image and connects
 the backend to the broker. The backend must listen on 127.0.0.1:8081.
 Collection and the browser UI still require Atlas HTTPS.
@@ -65,7 +68,7 @@ Leave the paired Mac online. Use an interactive terminal on the Ubuntu VM.
 Use the saved connection ID and select the assigned NetBox device by numeric ID.
 Alternatively append --device-id ID. The backend checks the Site, tenant, VRF
 and device before starting a disposable worker. Only one session can run.
-For HTTPS deployments, on the paired Mac open the one-time Atlas link printed in the terminal,
+When direct CLI mode is disabled, open the one-time Atlas link on the paired Mac,
 confirm the session as the same Atlas administrator and complete the usual
 identity provider sign-in. Keep the link private.
 

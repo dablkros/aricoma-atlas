@@ -489,7 +489,7 @@ class BackendRuntimeTests(unittest.TestCase):
         self.environment.stop()
         self.temporary.cleanup()
 
-    def test_cli_only_checkpoint_mount_is_opt_in_and_https_takes_precedence(self):
+    def test_direct_cli_is_opt_in_and_can_coexist_with_https(self):
         marker = self.root / "cli-only"
         with patch.object(deploy_backend, "CHECKPOINT_CLI", marker):
             def backend(urls):
@@ -504,7 +504,9 @@ class BackendRuntimeTests(unittest.TestCase):
             self.assertNotIn("ATLAS_CHECKPOINT_ORIGIN", cli["environment"])
             self.assertEqual(cli["ports"], ["127.0.0.1:8081:8000"])
             https = backend(dict(self.ui_urls, atlas="https://atlas.example.org"))
-            self.assertNotIn("ATLAS_CHECKPOINT_CLI", https["environment"])
+            self.assertEqual(https["environment"]["ATLAS_CHECKPOINT_CLI"], "1")
+            self.assertEqual(https["environment"]["ATLAS_CHECKPOINT_ORIGIN"], "https://atlas.example.org")
+            self.assertEqual(https["volumes"].count(mount), 1)
 
     def test_https_network_and_checkpoint_origin_are_scoped_to_backend(self):
         marker = self.root / "checkpoint-origin"

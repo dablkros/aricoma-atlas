@@ -278,15 +278,15 @@ def _debug_session(request, run):
         return grant
 
 
-def _cli_only():
-    return os.getenv("ATLAS_CHECKPOINT_CLI") == "1" and not os.getenv("ATLAS_CHECKPOINT_ORIGIN")
+def _direct_cli_enabled():
+    return os.getenv("ATLAS_CHECKPOINT_CLI") == "1"
 
 
 @router.post("/checkpoint/cli-discover")
 def cli_discover(request: Request, profile: str, tenant: int, gateway: str,
                  port: int = 443, gateway_ipv4: str | None = None):
     admin, _ = _cli_owner(request)
-    if not (_cli_only() or os.getenv("ATLAS_CHECKPOINT_ORIGIN")):
+    if not (_direct_cli_enabled() or os.getenv("ATLAS_CHECKPOINT_ORIGIN")):
         raise AtlasError(503, "checkpoint_disabled", "Enable the Check Point runtime first.")
     return interactive.discover_methods(request, admin, profile, tenant, gateway, port, gateway_ipv4)
 
@@ -294,7 +294,7 @@ def cli_discover(request: Request, profile: str, tenant: int, gateway: str,
 @router.post("/connections/{connection_id}/debug", status_code=202)
 def start_debug(connection_id: str, body: DebugTarget, request: Request):
     owner = _cli_owner(request)
-    if not _cli_only() and not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", os.getenv("ATLAS_CHECKPOINT_ORIGIN", "")):
+    if not _direct_cli_enabled() and not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", os.getenv("ATLAS_CHECKPOINT_ORIGIN", "")):
         raise AtlasError(503, "checkpoint_disabled", "Enable Check Point CLI or configure the Atlas HTTPS origin.")
     service = request.app.state.dependencies.vpn_test
     if not service:
@@ -307,7 +307,7 @@ def start_debug(connection_id: str, body: DebugTarget, request: Request):
                                                 request_id=get_request_id(request)))
     if not isinstance(target, InteractiveTestTarget) or target.connection.checkpoint_browser != "ssh":
         raise AtlasError(409, "debug_profile", "Refresh the Check Point profile.")
-    state = interactive.launch_test(owner, target, debug=True, cli_only=_cli_only())
+    state = interactive.launch_test(owner, target, debug=True, cli_only=_direct_cli_enabled())
     return {"run": state.operation_id, "target": target.address}
 
 
@@ -333,7 +333,7 @@ def debug_status(run: str, request: Request, response: Response):
 @router.post("/debug/{run}/cli-link")
 def cli_link(run: str, request: Request):
     grant = _debug_session(request, run)
-    if not grant.cli_only or not _cli_only():
+    if not grant.cli_only or not _direct_cli_enabled():
         raise AtlasError(403, "debug_denied", "Direct sign-in is disabled.")
     return interactive.claim_local_link(grant)
 
