@@ -336,6 +336,17 @@ class InteractiveConnectivityTests(unittest.TestCase):
         self.assertEqual(cli.post(url + "/probe/nc").status_code, 200)
         self.assertEqual(grant.debug_command, b"n")
         self.assertEqual(cli.post(url + "/probe/tcp").status_code, 409)
+        (self.root / "diagnostics").write_text('{"keepalive":"confirmed","attempts":["connected"]}')
+        self.assertEqual(cli.post(url + "/probe/ssh", headers={"Authorization":"Bearer two"}).status_code, 403)
+        response = cli.post(url + "/probe/ssh")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        ticket = response.json()["ticket"]
+        import hashlib
+        self.assertEqual(grant.debug_command, b"s" + hashlib.sha256(ticket.encode()).hexdigest().encode())
+        (self.root / "diagnostics").write_text('{"keepalive":"confirmed","attempts":["connected","ssh_authenticated"]}')
+        self.assertNotIn(ticket, cli.get(url).text)
+        self.assertEqual(cli.post(url + "/probe/ssh").status_code, 409)
         self.assertEqual(cli.delete(url).status_code, 200)
         self.assertTrue(grant.cancelled.is_set())
         self.static_worker.test.assert_not_called()
@@ -496,15 +507,29 @@ class InteractiveConnectivityTests(unittest.TestCase):
                             break
                         time.sleep(.02)
                     self.assertTrue((folder / "debug_nc").is_file())
+                    (folder / "diagnostics").write_text('{"keepalive":"confirmed","attempts":["nc_failed"]}')
                 if method == "DELETE":
                     (folders[0] / "done").touch()
                 return data
+            def check_marker(_call, _path, reply):
+                import hashlib
+                marker = folders[0] / "debug_ssh"
+                for _ in range(100):
+                    if marker.is_file():
+                        break
+                    time.sleep(.02)
+                self.assertEqual(marker.read_text(), hashlib.sha256(reply["ticket"].encode()).hexdigest())
+                self.assertEqual(reply["lease"], folders[0].name)
             console = SimpleNamespace(select=lambda *_: ([1], [], []))
+            terminal = io.StringIO("nc\nssh\nquit\n")
+            terminal.isatty = lambda: True
             with (
                 patch.object(vpn_debug, "select", console),
-                patch("sys.stdin", io.StringIO("nc\nquit\n")),
+                patch.object(vpn_debug, "ssh_check", side_effect=check_marker) as login,
+                patch("sys.stdin", terminal),
             ):
                 self.assertEqual(vpn_debug.run(call, "example", 101), 0)
+                login.assert_called_once()
             thread.join(3)
             self.assertFalse(errors)
             self.assertFalse(folders[0].exists())

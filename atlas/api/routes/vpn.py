@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -350,18 +351,28 @@ def claim_debug(body: DebugClaim, request: Request):
 
 
 @router.post("/debug/{run}/probe/{method}")
-def debug_probe(run: str, method: str, request: Request):
+def debug_probe(run: str, method: str, request: Request, response: Response):
     grant = _debug_session(request, run)
-    if method not in ("tcp", "nc") or grant.state() != "DEBUG_READY":
+    if method not in ("tcp", "nc", "ssh") or grant.state() != "DEBUG_READY":
         raise AtlasError(409, "debug_not_ready", "Wait for the diagnostic tunnel.")
     diag = interactive._diagnostics(grant.folder)
     with interactive.lock:
         if (not diag or grant.debug_requested != len(diag.attempts) or grant.debug_requested >= 6
                 or grant.state() != "DEBUG_READY"):
             raise AtlasError(409, "debug_busy", "Probe pending or six checks already requested.")
-        grant.debug_command = b"n" if method == "nc" else b"p"
+        reply = {"attempt": grant.debug_requested + 1}
+        if method == "ssh":
+            if grant.debug_ssh_requested:
+                raise AtlasError(409, "debug_ssh_used", "Only one SSH login check per diagnostic session.")
+            ticket = secrets.token_hex(32)
+            response.headers["Cache-Control"] = "no-store"
+            reply.update(lease=grant.folder.name, ticket=ticket)
+            grant.debug_command = b"s" + hashlib.sha256(ticket.encode("ascii")).hexdigest().encode("ascii")
+            grant.debug_ssh_requested = True
+        else:
+            grant.debug_command = b"n" if method == "nc" else b"p"
         grant.debug_requested += 1
-        return {"attempt": grant.debug_requested}
+        return reply
 
 
 @router.delete("/debug/{run}")

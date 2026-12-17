@@ -191,11 +191,24 @@ def lease(conn):
                 if not all(runtime().alive(key, role) for role in roles):
                     mark_failed(folder)
             if select.select([conn], [], [], 0.25)[0]:
-                message = conn.recv(64)
-                if validated.debug and message in (b"n", b"p"):
+                message = conn.recv(1 if validated.debug else 64)
+                if validated.debug and message in (b"n", b"p", b"s"):
                     if not all((folder / name).is_file() for name in ("authenticated", "debug_ready")):
                         return
-                    (folder / ("debug_nc" if message == b"n" else "debug_tcp")).touch(exist_ok=False)
+                    if message == b"s":
+                        digest = bytearray()
+                        while len(digest) < 64:
+                            chunk = conn.recv(64 - len(digest))
+                            if not chunk:
+                                return
+                            digest.extend(chunk)
+                        if not re.fullmatch(b"[0-9a-f]{64}", digest):
+                            return
+                        marker = folder / "ssh-probe.pending"
+                        marker.write_bytes(digest)
+                        marker.replace(folder / "debug_ssh")
+                    else:
+                        (folder / ("debug_nc" if message == b"n" else "debug_tcp")).touch(exist_ok=False)
                 elif message == b"ready\n" and state == "browser":
                     (folder / "operator-ready").touch(exist_ok=False)
                 else:

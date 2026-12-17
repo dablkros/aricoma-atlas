@@ -87,6 +87,23 @@ Both use the same authorized device on TCP port 22 without an SSH login.
 The worker firewall remains active. A connected result confirms a TCP
 connection only. nc_failed means netcat exited unsuccessfully. It does
 not identify a particular cause. Compare measurements by method and attempt.
+For an optional device login check, enter only the word ssh at the debug
+prompt on the Ubuntu VM. This is separate from the Mac callback. Obtain the
+device SSH host key SHA256 fingerprint independently from the administrator
+beforehand. Verify the displayed key against that trusted value and enter the
+trusted fingerprint including SHA256:. Press Enter to cancel on any mismatch.
+Enter the device username and password at the prompts within 90 seconds.
+The password prompt disables echo. Never put credentials on the command line.
+The CLI passes them to the disposable worker over a one-use local Unix socket.
+Atlas does not save them to OpenBao, the profile or diagnostic logs.
+
+A TCP timeout, refusal or unreachable result precedes SSH authentication.
+ssh_handshake_failed indicates TCP connected but SSH negotiation failed.
+ssh_authenticated confirms password authentication only. ssh_auth_failed
+includes incomplete authentication. ssh_password_unsupported indicates the
+server rejected this method. ssh_cancelled means the credential exchange
+was cancelled. The check opens no SSH channel and runs no device commands.
+Only one ssh check is allowed per debug session, including failures.
 This console has no shell, arbitrary destinations or collector access.
 
 The worker accepts six probes total over a ten-minute diagnostic window.

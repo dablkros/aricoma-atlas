@@ -17,7 +17,8 @@ COPY --from=snx-build /source/ /usr/share/doc/snx-rs/
 RUN set -eu; test -x /usr/bin/nc.openbsd; snx-rs --version | grep -F '6.7.2'; snx-rs --help >/tmp/help; \
  for opt in '-m, --mode' '-o, --login-type' '-s, --server-name' --client-logging-data --no-dns --log-level --tunnel-type --transport-type --ike-version; do grep -F -- "$opt" /tmp/help; done
 COPY deployment/vpn/snx-linux.json /etc/atlas/snx-linux.json
-COPY atlas/vpn/checkpoint.py deployment/checkpoint/worker.py deployment/checkpoint/local_browser.py /app/
+RUN python -m pip install --no-cache-dir --only-binary=:all: paramiko==4.0.0
+COPY atlas/vpn/checkpoint.py deployment/checkpoint/ssh_probe.py deployment/checkpoint/worker.py deployment/checkpoint/local_browser.py /app/
 HEALTHCHECK --interval=5s --start-period=5m CMD test -e /lease/healthy && test ! -e /lease/failed
 CMD ["python","-B","/app/worker.py"]
 

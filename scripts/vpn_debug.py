@@ -1,10 +1,15 @@
 """Interactive Check Point diagnostics using the caller's existing atlasctl session."""
 import argparse
+import getpass
 import json
 import re
 import select
+import socket
+import struct
 import sys
+import threading
 import time
+import warnings
 from urllib.parse import urlencode
 
 import requests
@@ -175,10 +180,77 @@ def show(data):
     describe_packets(diag)
 
 
+def device_login(channel, active):
+    with channel.makefile("rb") as stream:
+        line = stream.readline(52)
+    if not re.fullmatch(rb"SHA256:[A-Za-z0-9+/]{43}\n", line):
+        return
+    fingerprint = line.decode().strip()
+    print("Device SSH host key:", fingerprint)
+    print("Use a trusted fingerprint from the device administrator. Enter cancels. 90 seconds maximum.")
+    trusted = input("Expected SHA256 fingerprint: ").strip()
+    if trusted != fingerprint:
+        print("Host key not verified. No credentials sent.")
+        return
+    user = input("Device SSH username: ").strip()
+    if not user or len(user) > 256 or not active():
+        return
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        password = getpass.getpass("Device SSH password: ")
+    message = json.dumps([trusted, user, password]).encode() + b"\n"
+    if password and len(message) <= 4096 and active():
+        channel.sendall(message)
+    else:
+        print("Login cancelled. Check session and input length.")
+
+
+def ssh_check(call, path, reply):
+    lease, ticket = reply["lease"], reply["ticket"]
+    if not re.fullmatch("[0-9a-f]{32}", lease) or not re.fullmatch("[0-9a-f]{64}", ticket):
+        raise RuntimeError("Invalid SSH probe response.")
+    stop_poll = threading.Event()
+
+    def heartbeat():
+        while not stop_poll.wait(3):
+            try:
+                if call(path)["state"] == "DEBUG_READY":
+                    continue
+            except RuntimeError:
+                pass
+            stop_poll.set()
+
+    poll = threading.Thread(target=heartbeat, daemon=True)
+    poll.start()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            deadline = time.monotonic() + 6
+            channel.settimeout(22)
+            while True:
+                try:
+                    channel.connect(f"/run/atlas-checkpoint/{lease}/debug-login")
+                    break
+                except (FileNotFoundError, ConnectionRefusedError, PermissionError):
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.1)
+            _, uid, _ = struct.unpack("3i", channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if uid != 0:
+                raise RuntimeError("Untrusted SSH probe socket.")
+            channel.sendall(ticket.encode("ascii"))
+            device_login(channel, lambda: not stop_poll.is_set() and not select.select([channel], [], [], 0)[0])
+    except (OSError, getpass.GetPassWarning):
+        print("SSH probe channel or secure terminal unavailable.")
+    finally:
+        stop_poll.set()
+        poll.join()
+
+
 def interact(call, path):
     previous = None
     count = 0
     pending = False
+    ssh_used = False
     while True:
         data = call(path)
         phase = data["state"]
@@ -194,7 +266,7 @@ def interact(call, path):
                 print(data["signin"])
             elif phase == "DEBUG_READY":
                 show(data)
-                print("10 minutes maximum. Six checks total. Commands: nc, tcp, status, quit")
+                print("10 minutes maximum. Six checks total. Commands: nc, tcp, ssh (one login check), status, quit")
                 print("debug> ", end="", flush=True)
             elif phase == "FINISHED":
                 if data.get("diagnostics"):
@@ -227,15 +299,22 @@ def interact(call, path):
             return None
         if cmd == "status":
             show(data)
-        elif cmd in ("tcp", "nc") and pending:
+        elif cmd == "ssh" and ssh_used:
+            print("Only one SSH check per diagnostic session.")
+        elif cmd == "ssh" and not sys.stdin.isatty():
+            print("SSH requires an interactive terminal.")
+        elif cmd in ("tcp", "nc", "ssh") and pending:
             print("Wait for the current check to finish.")
-        elif cmd in ("tcp", "nc") and completed < 6:
-            call(path + "/probe/" + cmd, "POST")
+        elif cmd in ("tcp", "nc", "ssh") and completed < 6:
+            reply = call(path + "/probe/" + cmd, "POST")
             print("Checking the selected device on TCP/22…")
+            if cmd == "ssh":
+                ssh_used = True
+                ssh_check(call, path, reply)
             pending = True
             continue
         else:
-            print("Check limit reached." if completed >= 6 else "Use nc, tcp, status or quit.")
+            print("Check limit reached." if completed >= 6 else "Use nc, tcp, ssh, status or quit.")
         print("debug> ", end="", flush=True)
 
 

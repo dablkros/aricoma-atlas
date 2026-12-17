@@ -82,7 +82,7 @@ def office_address(interface):
     raise ValueError("office_address_missing")
 
 
-async def probe_target(target, address, interface):
+async def probe_target(target, address, interface, *, ssh=None):
     # A disappearing tunnel route must never send a management probe via eth0.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode("ascii") + b"\0")
@@ -90,6 +90,11 @@ async def probe_target(target, address, interface):
         probe.setblocking(False)
         async with asyncio.timeout(6):
             await asyncio.get_running_loop().sock_connect(probe, (target, 22))
+        if ssh is not None:
+            from ssh_probe import authenticate
+            probe.setblocking(True)
+            return await authenticate(probe, *ssh)
+        return "connected"
 
 
 def counters(interface):
@@ -206,14 +211,37 @@ async def test_connectivity(child, targets, interface, address, ipsec, stability
         if child.returncode is not None or not ready(targets, interface) or office_address(interface) != address:
             raise ValueError("tunnel_lost")
 
-    async def probe(method="tcp"):
+    def check_debug():
+        nonlocal keepalive
+        check()
+        if ipsec and (not reply.is_file() or time.time() - reply.stat().st_mtime > 60):
+            keepalive = "stale"
+            (root / "keepalive_failed").touch()
+            raise ValueError("keepalive_failed")
+
+    async def ssh_login(verifier):
+        from ssh_probe import with_operator
+        task = asyncio.create_task(with_operator(root, verifier, lambda streams: probe_target(
+            targets[0], address, interface, ssh=streams)))
+        try:
+            while not task.done():
+                await asyncio.wait([task], timeout=2)
+                check_debug()
+            return task.result()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def probe(method="tcp", verifier=None):
         for attempt in range(1 if debug else 3):
             if attempt:
                 await asyncio.sleep(2)
             check()
             before = sample(interface)
             try:
-                if method == "nc":
+                if method == "ssh":
+                    result = await ssh_login(verifier)
+                elif method == "nc":
                     result = await netcat_check(targets[0])
                 else:
                     await probe_target(targets[0], address, interface)
@@ -266,22 +294,19 @@ async def test_connectivity(child, targets, interface, address, ipsec, stability
             (root / "debug_ready").touch()
             while time.monotonic() < deadline:
                 if time.monotonic() >= next_sample:
-                    check()
-                    if ipsec and (not reply.is_file() or time.time() - reply.stat().st_mtime > 60):
-                        keepalive = "stale"
-                        (root / "keepalive_failed").touch()
-                        raise ValueError("keepalive_failed")
+                    check_debug()
                     record()
                     next_sample = time.monotonic() + 2
-                for method in ("tcp", "nc"):
+                for method in ("tcp", "nc", "ssh"):
                     command = root / ("debug_" + method)
                     if command.is_file():
+                        verifier = command.read_bytes() if method == "ssh" else None
                         command.unlink()
                         if len(attempts) >= 6:
                             raise ValueError("debug_limit")
                         try:
                             async with asyncio.timeout(deadline - time.monotonic()):
-                                await probe(method)
+                                await probe(method, verifier)
                         except TimeoutError:
                             break
                 await asyncio.sleep(.2)

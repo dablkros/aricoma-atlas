@@ -67,6 +67,7 @@ class Grant:
     cli_only: bool = False
     debug_command: bytes | None = None
     debug_requested: int = 0
+    debug_ssh_requested: bool = False
     closing: bool = False
     cleaned: bool = False
     last_poll: float = field(default_factory=time.monotonic)
