@@ -67,18 +67,22 @@ curl -fsS http://127.0.0.1:8081/api/ready
 
 ## Manuálny test po autorizácii operátorom
 
-**POST spustí všetky zapnuté kontroly v NetBoxe.** V izolovanom labáku najprv skontroluj zoznam povolených zariadení, platformu, primary IP, tenant, site, výrobcu, model, credential_profile a prípadnú VPN väzbu. Vyber najskôr `identity`, po kontrole výsledku `full_collection`. Každý režim vyžaduje vlastný beh. Použi UI Run Prophylaxis alebo nasledujúci Bash na VM s predvolenou adresou API. Nevkladaj token do histórie ani nepoužívaj shell tracing.
+**Vyber konkrétny tenant. Beh zahrnie všetky jeho aktívne zariadenia so zapnutou profylaxiou vrátane ostatných výrobcov.** V izolovanom labáku najprv skontroluj zoznam povolených zariadení, platformu, primary IP, tenant, site, výrobcu, model, credential_profile a prípadnú VPN väzbu. Vyber najskôr `identity`, po kontrole výsledku `full_collection`. Každý režim vyžaduje vlastný beh. Použi UI Run Prophylaxis alebo nasledujúci Bash na VM s predvolenou adresou API. Nevkladaj token do histórie ani nepoužívaj shell tracing.
 
 ```bash
 set -eo pipefail
 umask 077
 cd /opt/aricoma-atlas
-api=http://127.0.0.1:8081/api/prophylaxis/runs
+base=http://127.0.0.1:8081/api/prophylaxis
+api="$base/runs"
 atlas_request() {
   sudo awk 'NR==1 {print "Authorization: Bearer " $0}' .runtime/monitoring/operator-token |
     curl --fail --silent --show-error --header @- "$@"
 }
-run=$(atlas_request -X POST "$api" | jq -er .run_id)
+atlas_request "$base/tenants" | jq .
+read -r -p 'NetBox tenant ID: ' tenant_id
+[[ "$tenant_id" =~ ^[1-9][0-9]*$ ]] || exit 1
+run=$(atlas_request -X POST "$base/tenants/$tenant_id/runs" | jq -er .run_id)
 echo "$run"
 while true; do
   state=$(atlas_request "$api/$run" | jq -er .status)

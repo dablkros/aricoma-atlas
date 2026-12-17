@@ -21,8 +21,9 @@ Atlas keeps the existing ownership boundaries:
    unrestricted `.1` walk.
 5. Normalized, secret-free results are atomically stored in
    `/run/atlas/prophylaxis/runs/<run-id>/result.json` and `report.txt`.
-6. Operations UI starts the existing `POST /api/prophylaxis/runs` operation,
-   polls it and displays each device/check evaluation.
+6. Operations UI launches `POST /api/prophylaxis/tenants/{tenant_id}/runs`
+   for the selected tenant or `POST /api/prophylaxis/runs` for All tenants.
+   It polls the run and displays each device/check evaluation.
 
 Zabbix is not called by this collector. Zabbix remains responsible for periodic
 sampling, trends and alert history; Profylaxia executes only checks selected in

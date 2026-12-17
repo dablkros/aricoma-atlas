@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
     <title>Aricoma Atlas — Operations</title>
-    <link rel="stylesheet" href="/static/styles.css?v=20261217-2">
+    <link rel="stylesheet" href="/static/styles.css?v=20261217-3">
     <script src="/static/auth-browser.js?v=20261213-1" defer></script>
     <link rel="stylesheet" href="/static/workstations.css">
     <script src="/static/workstations.js" defer></script>
-    <script src="/static/app.js?v=20261217-2" defer></script>
+    <script src="/static/app.js?v=20261217-3" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
@@ -253,9 +253,8 @@
         </div>
 
         <p class="panel-description">
-          Run the checks selected on each eligible NetBox device. Supported checks
-          are collected once per required data source; unsupported checks are reported
-          as skipped. Results and the text report stay on the Atlas VM.
+          Choose a tenant to run the checks enabled on its active NetBox devices.
+          All tenants also includes devices without an assigned tenant.
         </p>
 
         <div class="table-toolbar prophylaxis-toolbar">
@@ -263,8 +262,16 @@
             <label for="prophylaxis-token">Operator token</label>
             <input id="prophylaxis-token" type="password" autocomplete="off" placeholder="Runtime operator token">
           </div>
+          <div class="field-group prophylaxis-scope">
+            <label for="prophylaxis-tenant">Tenant</label>
+            <div class="prophylaxis-picker">
+              <select id="prophylaxis-tenant" disabled><option value="">Load tenants</option></select>
+              <button id="prophylaxis-load-tenants" type="button" class="button button-secondary"
+                      aria-label="Load tenants" title="Refresh tenants">Refresh</button>
+            </div>
+          </div>
           <button id="prophylaxis-explorer-open" class="button button-secondary" type="button">Browse reports</button>
-          <button id="prophylaxis-run" class="button button-primary" type="button">Run Prophylaxis</button>
+          <button id="prophylaxis-run" class="button button-primary" type="button" disabled>Run Prophylaxis</button>
         </div>
         <dl class="result-summary prophylaxis-summary">
           <div><dt>Checks successful</dt><dd id="prophylaxis-success">0</dd></div>

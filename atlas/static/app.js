@@ -6,6 +6,8 @@ const state = {
   backupsInProgress: new Set(),
   prophylaxisToken: "",
   prophylaxisRun: null,
+  tenantRequest: 0,
+  prophylaxisBusy: false,
   prophylaxisExplorerRuns: [],
   prophylaxisExplorerSummary: null,
   prophylaxisExplorerDevice: null,
@@ -68,6 +70,8 @@ const elements = {
   deviceTableBody: document.querySelector("#device-table-body"),
   toastRegion: document.querySelector("#toast-region"),
   prophylaxisToken: document.querySelector("#prophylaxis-token"),
+  prophylaxisTenant: document.querySelector("#prophylaxis-tenant"),
+  prophylaxisLoadTenants: document.querySelector("#prophylaxis-load-tenants"),
   prophylaxisRun: document.querySelector("#prophylaxis-run"),
   prophylaxisStatus: document.querySelector("#prophylaxis-status"),
   prophylaxisSuccess: document.querySelector("#prophylaxis-success"),
@@ -361,6 +365,8 @@ function requireOperatorToken() {
 }
 
 function renderAdminSession() {
+  resetProphylaxisTenants();
+  if (state.authenticated) void loadProphylaxisTenants();
   window.syncWorkstations?.(state.authenticated && state.principal?.role === "admin");
   if (state.authenticated) {
     elements.adminSessionIdentity.textContent = state.principal.username;
@@ -2336,6 +2342,10 @@ function formatUptimeSeconds(totalSeconds) {
   return parts.join(" ") || "0 sekúnd";
 }
 
+function runScope(run) {
+  return run.tenant_id ? `${run.tenant_name || "Tenant"} (#${run.tenant_id})` : "All tenants";
+}
+
 function renderProphylaxisRun(run = state.prophylaxisRun) {
   const status = run?.status || "IDLE";
   const visualStatus = status === "COMPLETED"
@@ -2353,9 +2363,9 @@ function renderProphylaxisRun(run = state.prophylaxisRun) {
   elements.prophylaxisSkipped.textContent = String(run?.summary?.skipped ?? 0);
   const rawArtifacts = run?.raw_reports?.map((report) => report.artifact) || [];
   elements.prophylaxisReport.textContent = run
-    ? `Run ${run.run_id} · Report: ${run.report_path}${rawArtifacts.length ? ` · Raw: ${rawArtifacts.join(", ")}` : ""}`
+    ? `${runScope(run)} · Run ${run.run_id} · Report: ${run.report_path}${rawArtifacts.length ? ` · Raw: ${rawArtifacts.join(", ")}` : ""}`
     : "No run has been launched.";
-  elements.prophylaxisRun.disabled = ["PENDING", "RUNNING"].includes(status);
+  setProphylaxisBusy(["PENDING", "RUNNING"].includes(status));
   renderProphylaxisCharts(run);
   const results = run?.results || [];
   if (!results.length) {
@@ -2363,9 +2373,9 @@ function renderProphylaxisRun(run = state.prophylaxisRun) {
     const cell = document.createElement("td");
     cell.colSpan = 4;
     cell.className = "table-message";
-    cell.textContent = ["PENDING", "RUNNING"].includes(status)
-      ? "Checks are running…"
-      : "No results yet.";
+    cell.textContent = run?.error === "tenant_no_eligible_devices"
+      ? "No eligible devices remain for this tenant. Refresh tenants and select again."
+      : ["PENDING", "RUNNING"].includes(status) ? "Checks are running…" : "No results yet.";
     row.append(cell);
     elements.prophylaxisResults.replaceChildren(row);
     return;
@@ -2595,6 +2605,53 @@ function prophylaxisHeaders() {
   return { Authorization: `Bearer ${state.prophylaxisToken}` };
 }
 
+function useProphylaxisAuth() {
+  if (state.authenticated) return true;
+  state.prophylaxisToken = elements.prophylaxisToken.value.trim();
+  if (state.prophylaxisToken) return true;
+  toast("Enter the operator token.", "warning");
+  return false;
+}
+
+function setProphylaxisBusy(busy) {
+  state.prophylaxisBusy = busy;
+  const select = elements.prophylaxisTenant;
+  select.disabled = busy || select.options.length < 2;
+  elements.prophylaxisLoadTenants.disabled = busy;
+  elements.prophylaxisRun.disabled = busy || !select.value;
+}
+
+function resetProphylaxisTenants() {
+  state.tenantRequest += 1;
+  elements.prophylaxisTenant.replaceChildren(new Option("Load tenants", ""));
+  setProphylaxisBusy(state.prophylaxisBusy);
+}
+
+async function loadProphylaxisTenants() {
+  if (state.prophylaxisBusy || !useProphylaxisAuth()) return;
+  const request = ++state.tenantRequest;
+  const select = elements.prophylaxisTenant;
+  select.replaceChildren(new Option("Loading tenants…", ""));
+  setProphylaxisBusy(false);
+  elements.prophylaxisLoadTenants.disabled = true;
+  try {
+    const tenants = await apiRequest("/api/prophylaxis/tenants", { headers: prophylaxisHeaders() });
+    if (request !== state.tenantRequest) return;
+    select.replaceChildren(
+      new Option("Select a tenant", ""),
+      ...tenants.map(({ id, name, device_count: count }) =>
+        new Option(`${name} (#${id}) · ${count} ${count === 1 ? "device" : "devices"}`, String(id))),
+      new Option("All tenants", "all"),
+    );
+  } catch (error) {
+    if (request !== state.tenantRequest) return;
+    select.replaceChildren(new Option("Refresh to retry", ""));
+    toast(error.safeMessage || "Could not load tenants.", "error");
+  } finally {
+    if (request === state.tenantRequest) setProphylaxisBusy(false);
+  }
+}
+
 async function pollProphylaxisRun() {
   const run = state.prophylaxisRun;
   if (!run || !["PENDING", "RUNNING"].includes(run.status)) return;
@@ -2611,25 +2668,19 @@ async function pollProphylaxisRun() {
         state.prophylaxisRun.status === "COMPLETED" ? "success" : "warning");
     }
   } catch (error) {
-    elements.prophylaxisRun.disabled = false;
+    setProphylaxisBusy(false);
     toast(error.safeMessage || "Could not read the Profylaxia run.", "error");
   }
 }
 
 async function launchProphylaxisRun() {
-  if (state.authenticated) {
-    state.prophylaxisToken = "";
-  } else {
-  const token = elements.prophylaxisToken.value.trim();
-  if (!token) {
-    toast("Enter the operator token.", "warning");
-    return;
-  }
-  state.prophylaxisToken = token;
-  }
-  elements.prophylaxisRun.disabled = true;
+  const scope = elements.prophylaxisTenant.value;
+  if (!scope || elements.prophylaxisRun.disabled || !useProphylaxisAuth()) return;
+  const path = scope === "all" ? "/api/prophylaxis/runs"
+    : `/api/prophylaxis/tenants/${encodeURIComponent(scope)}/runs`;
+  setProphylaxisBusy(true);
   try {
-    state.prophylaxisRun = await apiRequest("/api/prophylaxis/runs", {
+    state.prophylaxisRun = await apiRequest(path, {
       method: "POST",
       headers: prophylaxisHeaders(),
     });
@@ -2639,7 +2690,7 @@ async function launchProphylaxisRun() {
     }
     window.setTimeout(pollProphylaxisRun, 500);
   } catch (error) {
-    elements.prophylaxisRun.disabled = false;
+    setProphylaxisBusy(false);
     toast(error.safeMessage || "Could not launch Profylaxia.", "error");
   }
 }
@@ -2956,7 +3007,7 @@ async function openReportExplorer() {
     state.prophylaxisExplorerRuns = await apiRequest("/api/prophylaxis/runs?limit=50", { headers: prophylaxisHeaders() });
     const runs = state.prophylaxisExplorerRuns.filter((run) => run.raw_reports?.length);
     elements.prophylaxisExplorerRun.replaceChildren(...runs.map((run) => new Option(
-      `${run.started_at || run.created_at} · ${run.status} · ${run.run_id}`, run.run_id,
+      `${runScope(run)} · ${run.started_at || run.created_at} · ${run.status} · ${run.run_id}`, run.run_id,
     )));
     if (state.prophylaxisRun && runs.some((run) => run.run_id === state.prophylaxisRun.run_id)) {
       elements.prophylaxisExplorerRun.value = state.prophylaxisRun.run_id;
@@ -3040,6 +3091,11 @@ elements.adminLoginForm.addEventListener("submit", submitAdminLogin);
 elements.syncButton.addEventListener("click", synchronizeInventory);
 elements.deviceFilter.addEventListener("input", renderDevices);
 elements.deviceSort.addEventListener("change", renderDevices);
+elements.prophylaxisToken.addEventListener("input", () => {
+  if (!state.authenticated) resetProphylaxisTenants();
+});
+elements.prophylaxisLoadTenants.addEventListener("click", loadProphylaxisTenants);
+elements.prophylaxisTenant.addEventListener("change", () => setProphylaxisBusy(state.prophylaxisBusy));
 elements.prophylaxisRun.addEventListener("click", launchProphylaxisRun);
 elements.monitoringLoad.addEventListener("click", loadMonitoringDevices);
 elements.monitoringBulk.addEventListener("click", planAllMonitoringDevices);

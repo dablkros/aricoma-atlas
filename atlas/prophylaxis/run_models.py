@@ -234,6 +234,8 @@ class ProphylaxisRun(BaseModel):
 
     schema_version: Literal[1] = 1
     run_id: UUID
+    tenant_id: int | None = Field(default=None, gt=0, strict=True)
+    tenant_name: str | None = None
     operation: Literal["selected_checks", "device_facts"] = "selected_checks"
     status: Literal["PENDING", "RUNNING", "COMPLETED", "PARTIAL", "FAILED"]
     created_at: datetime = Field(default_factory=utc_now)

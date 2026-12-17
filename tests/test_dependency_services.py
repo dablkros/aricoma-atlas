@@ -519,6 +519,14 @@ class NetBoxServiceTests(unittest.TestCase):
             },
         )
 
+    def test_tenant_filter_keeps_active_and_enabled_constraints(self):
+        requester = QueueRequester(FakeResponse(data={"next": None, "results": []}))
+        service, _ = self.service(requester)
+        service.get_prophylaxis_devices(tenant_id=9)
+        self.assertEqual(requester.calls[0][1]["params"], {
+            "status": "active", "cf_profylaxia_enabled": "true", "tenant_id": "9",
+        })
+
     def test_monitoring_selection_uses_vendor_neutral_active_filter(self):
         requester = QueueRequester(
             FakeResponse(data={"next": None, "results": [{"id": 11}]})

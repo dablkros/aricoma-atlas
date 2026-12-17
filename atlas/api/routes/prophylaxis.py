@@ -1,8 +1,9 @@
 """HTTP boundary for explicit Profylaxia checks and local history."""
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request, status
 from fastapi.responses import FileResponse
 
 from atlas.api.errors import AtlasError
@@ -157,6 +158,28 @@ def prophylaxis_results(
         ) from None
 
 
+@router.get("/tenants", dependencies=[Depends(run_authorized)])
+def prophylaxis_tenants(request: Request) -> list[dict]:
+    """Tenants with active, enabled devices, without device or credential details."""
+    try:
+        return request.app.state.dependencies.prophylaxis_runs.tenant_options()
+    except DependencyError as exc:
+        raise _dependency_error(exc) from None
+
+
+@router.post(
+    "/tenants/{tenant_id}/runs",
+    response_model=ProphylaxisRun,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Launch selected checks for one NetBox tenant",
+    dependencies=[Depends(run_authorized)],
+)
+def launch_tenant_run(
+    tenant_id: Annotated[int, Path(gt=0)], request: Request, background: BackgroundTasks,
+) -> ProphylaxisRun:
+    return _launch_run(request, background, tenant_id)
+
+
 @router.post(
     "/runs",
     response_model=ProphylaxisRun,
@@ -168,9 +191,13 @@ def launch_device_facts_run(
     request: Request,
     background: BackgroundTasks,
 ) -> ProphylaxisRun:
+    return _launch_run(request, background, None)
+
+
+def _launch_run(request: Request, background: BackgroundTasks, tenant_id: int | None) -> ProphylaxisRun:
     service = request.app.state.dependencies.prophylaxis_runs
     try:
-        run = service.submit()
+        run = service.submit(tenant_id=tenant_id)
     except RunStoreError:
         raise AtlasError(
             500,

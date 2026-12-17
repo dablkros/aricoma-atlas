@@ -725,7 +725,11 @@ FastAPI servuje jednoduchú single-page Operations UI na `GET /`. Frontend je č
 - explicitnú operáciu **Sync inventory**,
 - výsledok posledného syncu v aktuálnej browser session,
 - explicitnú operáciu **Queue backup** iba pre zariadenie z runtime inventára,
-- operátorskú operáciu **Run Prophylaxis**, ktorá pre aktívne zariadenia s
+- výber **Tenant** s počtom aktívnych zariadení so zapnutou profylaxiou.
+  Pri použití tokenu stlač **Refresh**. Vyber zákazníka podľa mena a ID.
+  Voľba **All tenants** zahrnie aj zariadenia bez tenantu. Výber obmedzuje
+  rozsah jedného behu, nemení oprávnenia ani dostupnosť histórie,
+- operátorskú operáciu **Run Prophylaxis**, ktorá pre vybrané aktívne zariadenia s
   `profylaxia_enabled=true` asynchrónne rozbalí skupiny vybrané v
   `profylaxia_checks` a spustí podporované platformové collectory,
 - priebežný stav behu a súhrn `success`, `failure` a `skipped`,
@@ -776,7 +780,9 @@ deployi nikdy nepoužil starý JavaScript z browser cache.
 | `GET /api/prophylaxis/devices` | Vráti bezpečný zoznam aktívnych zariadení oprávnených na CPU kontrolu. |
 | `POST /api/prophylaxis/devices/{id}/checks/cpu` | Vykoná jednu CPU kontrolu a uloží normalizovaný výsledok lokálne. |
 | `GET /api/prophylaxis/results?limit=50` | Vráti najnovšie lokálne uložené výsledky bez credentials a raw CLI výstupu. |
-| `POST /api/prophylaxis/runs` | Po autorizácii operator tokenom vytvorí asynchrónny beh kontrol vybraných v NetBoxe a vráti `202` so stavom `PENDING`. |
+| `GET /api/prophylaxis/tenants` | Po autorizácii vráti ID, názov a počet oprávnených zariadení pre každého dostupného zákazníka. |
+| `POST /api/prophylaxis/tenants/{tenant_id}/runs` | Po autorizácii spustí kontroly iba pre zvolený tenant. Ak už nemá oprávnené zariadenia, beh skončí s chybou `tenant_no_eligible_devices`. |
+| `POST /api/prophylaxis/runs` | Po autorizácii spustí kontroly pre všetky oprávnené zariadenia vrátane zariadení bez tenantu. Oba POST endpointy vrátia `202` a stav `PENDING`. |
 | `GET /api/prophylaxis/runs/{run_id}` | Po autorizácii vráti stav, súhrn a normalizované výsledky konkrétneho behu. |
 | `GET /api/prophylaxis/runs/{run_id}/charts/{artifact}` | Po autorizácii vráti lokálne vygenerovaný SVG graf uvedený v poli `charts`. |
 

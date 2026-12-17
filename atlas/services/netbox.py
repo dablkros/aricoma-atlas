@@ -178,15 +178,12 @@ class NetBoxService:
             },
         )
 
-    def get_prophylaxis_devices(self) -> List[dict]:
+    def get_prophylaxis_devices(self, *, tenant_id: int | None = None) -> List[dict]:
         """Return active devices explicitly enabled for Profylaxia."""
-        return self.get_all(
-            "/api/dcim/devices/",
-            params={
-                "cf_profylaxia_enabled": "true",
-                "status": "active",
-            },
-        )
+        params = {"cf_profylaxia_enabled": "true", "status": "active"}
+        if tenant_id is not None:
+            params["tenant_id"] = str(tenant_id)
+        return self.get_all("/api/dcim/devices/", params=params)
 
     def get_monitoring_devices(self) -> List[dict]:
         """Return active devices selected for the configured monitoring backend."""

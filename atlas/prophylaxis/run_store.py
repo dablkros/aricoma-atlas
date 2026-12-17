@@ -78,11 +78,12 @@ class FileRunStore:
             temporary.unlink(missing_ok=True)
             raise RunStoreError() from None
 
-    def create(self) -> ProphylaxisRun:
+    def create(self, *, tenant_id: int | None = None) -> ProphylaxisRun:
         run_id = uuid4()
         report_path = self._directory(run_id) / "report.txt"
         run = ProphylaxisRun(
             run_id=run_id,
+            tenant_id=tenant_id,
             status="PENDING",
             report_path=str(report_path),
         )
@@ -416,6 +417,8 @@ class FileRunStore:
             "run": {
                 "id": str(run.run_id),
                 "operation": run.operation,
+                "tenant_id": run.tenant_id,
+                "tenant_name": run.tenant_name,
                 "status": run.status,
                 "started_at": (
                     run.started_at.isoformat() if run.started_at else None
@@ -529,6 +532,7 @@ class FileRunStore:
             "Aricoma Atlas Profylaxia report",
             f"Run ID: {run.run_id}",
             f"Operation: {run.operation}",
+            f"Tenant: {run.tenant_name or ''} (ID {run.tenant_id})" if run.tenant_id else "Tenant: All",
             f"Status: {run.status}",
             f"Created: {run.created_at.isoformat()}",
             f"Started: {run.started_at.isoformat() if run.started_at else '-'}",

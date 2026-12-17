@@ -166,8 +166,29 @@ class DeviceFactsRunService:
         self._active_run_id = None
         self._active_run_started_at: datetime | None = None
 
-    def submit(self) -> ProphylaxisRun:
-        return self.store.create()
+    @staticmethod
+    def _tenant(device: dict) -> tuple[int, str] | None:
+        tenant = device.get("tenant")
+        if not isinstance(tenant, dict):
+            return None
+        identifier = tenant.get("id")
+        if type(identifier) is not int or identifier <= 0:
+            return None
+        name = tenant.get("name")
+        return identifier, name.strip() if isinstance(name, str) and name.strip() else f"Tenant {identifier}"
+
+    def tenant_options(self) -> list[dict]:
+        options = {}
+        for device in self.netbox.get_prophylaxis_devices():
+            tenant = self._tenant(device)
+            if tenant:
+                identifier, name = tenant
+                item = options.setdefault(identifier, {"id": identifier, "name": name, "device_count": 0})
+                item["device_count"] += 1
+        return sorted(options.values(), key=lambda item: (item["name"].casefold(), item["id"]))
+
+    def submit(self, *, tenant_id: int | None = None) -> ProphylaxisRun:
+        return self.store.create(tenant_id=tenant_id)
 
     def get(self, run_id) -> ProphylaxisRun:
         return self.store.get(run_id)
@@ -193,7 +214,20 @@ class DeviceFactsRunService:
             self._active_run_id = run_id
             self._active_run_started_at = running.started_at
         try:
-            devices = self.netbox.get_prophylaxis_devices()
+            if running.tenant_id is None:
+                devices = self.netbox.get_prophylaxis_devices()
+            else:
+                # Check every page locally too, before VPN resolution or any device access.
+                candidates = self.netbox.get_prophylaxis_devices(tenant_id=running.tenant_id)
+                devices = [
+                    device for device in candidates
+                    if (tenant := self._tenant(device)) and tenant[0] == running.tenant_id
+                ]
+                if not devices:
+                    self._fail_run(running, "tenant_no_eligible_devices")
+                    return
+                running = running.model_copy(update={"tenant_name": self._tenant(devices[0])[1]})
+                self.store.save(running)
             self._prepare_oxidized_backup_state(devices)
             per_device = self._collect_with_vpn_groups(devices)
             results = tuple(
