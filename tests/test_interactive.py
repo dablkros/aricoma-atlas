@@ -153,6 +153,11 @@ class BrowserTests(unittest.TestCase):
 
 class Lifecycle(unittest.TestCase):
     def test_scoped_collection_and_cleanup(self):
+        for protocol in ("ipsec", "ssl-vpn"):
+            with self.subTest(protocol=protocol):
+                self.exercise_collection(protocol)
+
+    def exercise_collection(self, protocol):
         import json
         import socket
         import threading
@@ -182,7 +187,7 @@ class Lifecycle(unittest.TestCase):
                 profile = SimpleNamespace(tenant_id=1, connection_id="approved",
                     gateway_host="vpn.example.org", gateway_port=443,
                     administrative_status="enabled", vendor="checkpoint",
-                    protocol="ipsec", auth_method="interactive_saml")
+                    protocol=protocol, auth_method="interactive_saml")
                 token = auth.owner.set(("job", ("admin", b"test")))
                 try:
                     with auth.session(profile, ("192.0.2.1",)) as collector:
@@ -268,6 +273,58 @@ class InteractiveConnectivityTests(unittest.TestCase):
         self.client.headers.update({"Origin": self.origin, "X-CSRF-Token": "csrf"})
         self.start = "/v1/vpn/connections/example/test"
         self.body = {"device_id": 101, "target_port": 22}
+
+    def test_cli_tunnel_switch_registry_and_runtime(self):
+        import sys
+        from scripts import vpn_debug
+        from deployment.checkpoint import request, runtime_profile
+        from atlas.vpn.checkpoint import Profile
+
+        cli = TestClient(self.client.app, headers={"Authorization":"Bearer one","X-Atlas-CLI":"1"})
+        def call(path, method="GET", body=None):
+            response = cli.request(method, "/v1/vpn/" + path, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        path = "connections/example"
+        original = call(path, "PATCH", dict(checkpoint_browser="ssh", checkpoint_login="vpn_saml",
+                        checkpoint_auth_hosts=["id.example.org"], checkpoint_gateway_ipv4="8.8.8.8",
+                        transport_type="tcpt", ike_version="1"))
+        with patch("builtins.input", return_value="no"):
+            vpn_debug.set_tunnel(call, "example", "ssl")
+        self.assertEqual(call(path), original)
+        with patch("builtins.input", return_value="APPLY"):
+            vpn_debug.set_tunnel(call, "example", "ssl")
+        saved = call(path)
+        fields = ("protocol", "tunnel_type", "transport_type", "ike_version")
+        self.assertEqual(tuple(saved[f] for f in fields), ("ssl-vpn", "ssl", None, None))
+        for field in original.keys() - set(fields) - {"updated_at"}:
+            self.assertEqual(saved[field], original[field], field)
+        self.assertEqual(self.client.app.state.dependencies.vpn.assignment_options(1)["sites"][0]["connection_id"], "example")
+        with patch.dict(sys.modules, request=request), patch.object(runtime_profile, "REGISTRY", self.root / "profiles.db"):
+            for operation in (dict(test_target="192.0.2.4", debug=True), dict(targets=["192.0.2.4"])):
+                frame = request.Request.parse(dict(profile="example", tenant=1, admin="admin",
+                    gateway="vpn.example.org", port=443, job="test", **operation))
+                policy = runtime_profile.load_profile(frame)
+                profile = Profile(policy["gateway"], tuple(policy["destinations"]), policy["port"],
+                                  policy["tunnel_type"], policy["transport_type"], policy["ike_version"])
+                self.assertEqual(profile.interfaces(), {"ssl":"snx-tun"})
+                self.assertEqual(profile.command(policy["login"])[-2:], ["--tunnel-type", "ssl"])
+        with patch("builtins.input", side_effect=AssertionError):
+            vpn_debug.set_tunnel(call, "example", "ssl")
+        with patch("builtins.input", return_value="APPLY"):
+            vpn_debug.set_tunnel(call, "example", "ipsec", "tcpt", "1")
+        restored = call(path)
+        self.assertEqual([restored[f] for f in fields], [original[f] for f in fields])
+
+    def test_cli_tunnel_rejects_other_drivers_and_invalid_options(self):
+        from scripts import vpn_debug
+        from unittest.mock import Mock
+        call = Mock(return_value=dict(vendor="fortinet", driver="forticlient", auth_method="password"))
+        for args in [("ssl", "udp"), ("ipsec",), ("ipsec", "other", "auto"), ("ssl",)]:
+            with self.assertRaises(RuntimeError):
+                vpn_debug.set_tunnel(call, "example", *args)
+        call.assert_called_once_with("connections/example")
 
     def test_cli_only_import_and_site_assignment(self):
         from scripts import vpn_debug
@@ -681,6 +738,8 @@ class WorkerProbeTests(unittest.IsolatedAsyncioTestCase):
             env = module["ready"].__globals__
             env.update(root=root, subprocess=Mock())
             profile = checkpoint.Profile("vpn.example.org", ("id.example.org",), transport_type="auto")
+            ssl = checkpoint.Profile("vpn.example.org", ("id.example.org",), tunnel_type="ssl")
+            self.assertEqual(module["selection"](ssl), ("ssl", "snx-tun"))
             for mode in ("udp", "tcpt", "kernel"):
                 (root / "esp_transport").write_text(mode)
                 self.assertEqual(module["selection"](profile), (mode, "snx-xfrm" if mode == "kernel" else "snx-tun"))
@@ -711,6 +770,61 @@ class WorkerProbeTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('tcp sport 22 counter accept', nft)
             self.assertEqual(nft.count("counter drop"), 3)
             self.assertEqual(nft.count("policy drop"), 3)
+
+    async def test_ssl_worker_requires_tun_route_and_probe_before_collection(self):
+        import json
+        import runpy
+        import sys
+        from contextlib import asynccontextmanager
+        from unittest.mock import AsyncMock, Mock
+        from atlas.vpn import checkpoint
+        with patch.dict(sys.modules, checkpoint=checkpoint):
+            run = runpy.run_path("deployment/checkpoint/worker.py")["run"]
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            policy = dict(gateway="vpn.example.org", hosts={}, targets=["192.0.2.4"],
+                          discovery=False, login="vpn_demo", tunnel_type="ssl")
+            (folder / "policy").write_text(json.dumps(policy))
+            (folder / "browser").mkdir()
+            (folder / "browser/ready").touch()
+            (folder / "operator-ready").touch()
+            (folder / "metadata").write_text('{"os_name":"Linux"}')
+            paths = {"/etc/atlas/snx-linux.json": folder / "metadata", "/run/snx": folder / "run",
+                     "/sys/class/net/snx-tun": folder / "synthetic-interface"}
+
+            @asynccontextmanager
+            async def process(args):
+                self.assertEqual(args[:5], ["snx-rs", "-m", "standalone", "-s", policy["gateway"]])
+                self.assertEqual(args[-3:], ["--tunnel-type", "ssl", "--no-dns=true"])
+                for flag in ("--transport-type", "--ike-version", "--no-keepalive", "--ignore-server-cert"):
+                    self.assertNotIn(flag, args)
+                yield SimpleNamespace(returncode=None)
+
+            async def sign_in(*args):
+                for name in ("otp_received", "session_ready", "tunnel_created", "synthetic-interface"):
+                    (folder / name).touch()
+
+            async def probe(target, address, interface):
+                self.assertFalse((folder / "validated").exists())
+                self.assertEqual((target, address, interface), ("192.0.2.4", "192.0.2.5", "snx-tun"))
+
+            def unexpected(*args):
+                self.fail("SSL must not invoke IPsec checks")
+
+            env = run.__globals__
+            env.update(root=folder, Path=lambda *parts: paths[str(Path(*parts))],
+                       process=process, protect=Mock(), tun_available=lambda: True,
+                       discover=AsyncMock(return_value=["vpn_demo"]), prepare_sign_in=sign_in,
+                       ready=Mock(return_value=True), office_address=lambda _: "192.0.2.5",
+                       probe_target=AsyncMock(side_effect=probe), monitor=AsyncMock(),
+                       allow_keepalive=unexpected, xfrm_ready=unexpected)
+            await run()
+            env["ready"].assert_called_with(policy["targets"], "snx-tun")
+            env["probe_target"].assert_awaited_once()
+            env["monitor"].assert_awaited_once()
+            self.assertTrue((folder / "validated").exists())
+            self.assertEqual((folder / "transport").read_text(), "ssl")
+            self.assertEqual((folder / "address").read_text(), "192.0.2.5")
 
     async def test_stability_monitor_stops_on_route_loss_or_client_exit(self):
         import runpy
@@ -760,6 +874,10 @@ class WorkerProbeTests(unittest.IsolatedAsyncioTestCase):
                 (folder / marker).touch()
                 for local in (True, False):
                     self.assertEqual(failure(folder, local), reason)
+                    if marker in ("otp_received", "session_ready"):
+                        ssl_reason = failure(folder, local, "ssl")
+                        self.assertEqual(ssl_reason, "ssl_auth_failed" if marker == "otp_received" else "ssl_setup_failed")
+                        self.assertIn(auth._STARTUP_FAILURES[ssl_reason], auth._TEST_FAILURES)
                 self.assertIn(auth._STARTUP_FAILURES[reason], auth._TEST_FAILURES)
                 if marker == "ike_rejected":
                     (folder / marker).unlink()
@@ -1013,6 +1131,17 @@ class CheckpointDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(auth._diagnostics(self.folder).keepalive, "missing")
         self.assertEqual(auth._diagnostics(self.folder).keepalive_replies, 0)
         self.assertTrue((self.folder / "keepalive_failed").exists())
+
+    async def test_ssl_stability_without_ipsec_markers(self):
+        from unittest.mock import AsyncMock
+        monitor = AsyncMock()
+        self.run_test.__globals__["monitor"] = monitor
+        await self.run_test(*self.args, False, True)
+        monitor.assert_awaited_once_with(*self.args, duration=600)
+        data = auth._diagnostics(self.folder)
+        self.assertEqual(data.keepalive, "not_applicable")
+        self.assertEqual(data.attempts, ["connected", "connected"])
+        self.assertFalse((self.folder / "waiting_keepalive").exists())
 
     async def test_ssl_no_keepalive_and_bounded_refusal(self):
         self.probe.side_effect = ConnectionRefusedError()

@@ -465,7 +465,14 @@ async def prepare_sign_in(child, profile, local=None):
         raise
 
 
-def authentication_failure(folder, local):
+def authentication_failure(folder, local, tunnel_type="ipsec"):
+    if tunnel_type == "ssl":
+        if (folder / "sysctl_mismatch").is_file():
+            return "ssl_sysctl_failed"
+        if (folder / "session_ready").is_file():
+            return "ssl_setup_failed"
+        if (folder / "otp_received").is_file():
+            return "ssl_auth_failed"
     # A connection to the SSH socket alone says nothing about OTP or IKE success.
     for marker, reason in (
         ("sysctl_mismatch", "xfrm_sysctl_failed"),
@@ -501,7 +508,7 @@ async def authenticate(child, profile, local):
                 await asyncio.sleep(.2)
         raise ValueError()
     except (ValueError, TimeoutError):
-        marker = authentication_failure(root, local)
+        marker = authentication_failure(root, local, profile.tunnel_type)
         if marker:
             (root / marker).touch()
         raise

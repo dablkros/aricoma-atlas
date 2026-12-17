@@ -173,6 +173,71 @@ IPsec peer before keepalives begin. Only worker UID 0 may send UDP/18234 to that
 peer on the selected tunnel. See [snx-rs 6.7.2 keepalive](https://github.com/ancwrd1/snx-rs/blob/v6.7.2/crates/snxcore/src/tunnel/ipsec/keepalive.rs)
 and [transport options](https://github.com/ancwrd1/snx-rs/blob/v6.7.2/apps/snx-rs/src/cmdline.rs).
 
+### Switch one saved profile to SSL
+
+Use an idle profile. Check the tenant, Site, VRF, approved gateway FQDN, port,
+IPv4 override, SAML method, browser and permitted sign-in domains first. An
+identity provider redirect may use a different name from the VPN gateway.
+Record the current tunnel, transport and IKE settings for rollback. The command
+changes only those settings and the corresponding registry protocol. It does
+not change the gateway or create another profile.
+
+    sudo atlasctl login
+    sudo atlasctl vpn show CONNECTION_ID
+    sudo atlasctl vpn resolve --device-id DEVICE_ID
+    sudo atlasctl vpn set-tunnel CONNECTION_ID ssl
+    sudo atlasctl vpn show CONNECTION_ID
+    sudo atlasctl vpn debug CONNECTION_ID --device-id DEVICE_ID
+
+Type APPLY only after checking the preview. The authenticated registry PATCH
+sets ssl-vpn and ssl and clears both IPsec fields. Debug requires SSH sign-in.
+Follow the Mac callback steps above when SSH_REQUIRED appears. At DEBUG_READY
+run status, nc, tcp and status. Expect transport ssl, snx-tun, a valid source
+IPv4 address and a route to the selected device. The IPsec keepalive field is
+not_applicable. SSL still uses the client's own connection monitoring.
+Require connected on TCP/22. Run ssh once with a verified host fingerprint and
+authorized device credentials. Require ssh_authenticated. Finish with quit.
+
+On the HTTPS deployment, repeat the profile checks against its own registry
+and NetBox IDs. Run Test VPN with the ten-minute stability option. Both TCP
+checks must pass. Run Prophylaxis separately with only the approved scope
+enabled and verify the F5 report. CLI-only deployment builds only the worker.
+A debug session never starts a collector. Confirm cleanup after each run.
+
+    sudo atlasctl vpn checkpoint-status
+    sudo docker ps -a --filter label=org.aricoma.atlas.checkpoint
+    sudo docker network ls --filter label=org.aricoma.atlas.checkpoint
+    ip -4 rule show
+    ip -4 route show table all
+
+Compare host routes and rules with the baseline taken before testing. The
+disposable tunnel lives only in the worker namespace. Verify removal of the
+job's containers and network. Review sanitized backend and prophylaxis logs.
+
+To roll back a previous UDP profile with automatic IKE, run the following and
+confirm APPLY. Substitute the actual previous transport and IKE settings.
+
+    sudo atlasctl vpn set-tunnel CONNECTION_ID ipsec --transport udp --ike-version auto
+
+### F5 collector host keys
+
+The Check Point collector requires verified OpenSSH public host keys per
+NetBox tenant. On the HTTPS Ubuntu host set TENANT to the numeric tenant ID
+from vpn show and F5_IP to the approved management IPv4 from vpn resolve.
+Create the directory once. Edit only that tenant's file and preserve existing
+entries. Verify the key against an independent trusted source before use.
+
+    sudo install -d -o root -g root -m 0700 /etc/atlas-checkpoint-known-hosts
+    sudoedit "/etc/atlas-checkpoint-known-hosts/$TENANT"
+    sudo chown root:root "/etc/atlas-checkpoint-known-hosts/$TENANT"
+    sudo chmod 0644 "/etc/atlas-checkpoint-known-hosts/$TENANT"
+    sudo ssh-keygen -F "$F5_IP" -f "/etc/atlas-checkpoint-known-hosts/$TENANT" -l
+
+Use exact IP entries. Never put passwords or private keys in this file. The
+broker passes the registry-checked tenant ID to the runtime. Only the collector
+receives its file read-only at /run/atlas/ssh/known_hosts. Missing keys block
+F5 authentication. No global trust file is used. See [F5 acceptance](prophylaxis/f5-poc.md).
+
 ## Deployment on the existing VM
 
 Use a maintenance window with no active VPN jobs. Commit and publish the reviewed
@@ -538,12 +603,12 @@ internal addresses before sharing them outside the operations team.
 For an approved device use the optional **Check stability for 10 minutes** in
 Test VPN. Keep the Atlas tab active. Complete SAML and any MFA required by the
 provider. The timer starts after the first successful TCP/22 probe. Atlas checks
-process, interface, address and routing throughout, requires a recent IPsec
-keepalive reply and repeats the TCP probe at the end. Cancellation, UI session
+process, interface, address and routing throughout, requires a recent keepalive
+reply for IPsec only and repeats the TCP probe at the end. Cancellation, UI session
 loss and worker failure trigger normal lease cleanup. A short test does not
 establish stability or authenticate to a device.
 
-Confirm UDP and snx-tun in the result. Independently confirm both directions of
+For UDP IPsec confirm UDP and snx-tun in the result. Independently confirm both directions of
 UDP-encapsulated ESP using authorized gateway counters during the run. A port
 response alone cannot identify ESP. Run an authorized collection separately to
 verify SSH login and collector execution. Confirm that the lease containers,

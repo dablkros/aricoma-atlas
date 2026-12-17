@@ -41,6 +41,8 @@ Usage:
   sudo atlasctl vpn checkpoint-status
   sudo atlasctl vpn import checkpoint
   sudo atlasctl vpn assign CONNECTION_ID
+  sudo atlasctl vpn set-tunnel CONNECTION_ID ssl
+  sudo atlasctl vpn set-tunnel CONNECTION_ID ipsec --transport {udp,auto,kernel,tcpt} --ike-version {auto,1,2}
   sudo atlasctl vpn debug CONNECTION_ID [--device-id ID]
   sudo atlasctl vpn list [--tenant-id ID]
   sudo atlasctl vpn show CONNECTION_ID
@@ -592,7 +594,7 @@ main() {
         vpn)
             shift
             case "${1:-}" in
-                debug|import|assign)
+                debug|import|assign|set-tunnel)
                     cd "$ATLAS_ROOT"
                     # Use the caller's short-lived Atlas session, never the service identity.
                     if [[ "${SUDO_USER:-root}" == root ]]; then

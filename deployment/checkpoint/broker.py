@@ -30,9 +30,9 @@ def cleanup(key=None):
         manager.destroy(key)
 
 
-def launch(role, key, folder, network, uid):
+def launch(role, key, folder, network, uid, *, tenant=None):
     # Compatibility arguments are internal only. Runtime owns all templates.
-    return runtime().launch(role, key)
+    return runtime().launch(role, key, tenant=tenant)
 
 
 
@@ -249,7 +249,7 @@ def lease(conn):
                         (folder / "tested").touch(exist_ok=False)
                         select.select([conn], [], [], 3)
                     return
-                launch("collector", key, folder / "collector", network, "12002:12002")
+                launch("collector", key, folder / "collector", network, "12002:12002", tenant=validated.tenant)
                 state = "collecting"
                 deadline = time.monotonic() + 3600
     finally:

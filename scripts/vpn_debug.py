@@ -57,6 +57,37 @@ def validate_id(profile):
         raise RuntimeError("Invalid VPN connection ID.")
 
 
+def set_tunnel(call, profile, tunnel, transport=None, ike=None):
+    validate_id(profile)
+    if tunnel == "ssl":
+        if transport is not None or ike is not None:
+            raise RuntimeError("SSL does not accept IPsec transport or IKE settings.")
+    elif tunnel != "ipsec" or transport not in ("udp", "auto", "kernel", "tcpt") or ike not in ("auto", "1", "2"):
+        raise RuntimeError("Specify both --transport and --ike-version for IPsec.")
+    path = "connections/" + profile
+    current = call(path)
+    if (current["vendor"], current["driver"], current["auth_method"]) != (
+            "checkpoint", "checkpoint-snx", "interactive_saml"):
+        raise RuntimeError("Select a Check Point SAML profile.")
+    changes = dict(tunnel_type=tunnel, protocol="ssl-vpn" if tunnel == "ssl" else "ipsec",
+                   transport_type=transport, ike_version=ike)
+    previous = {field: current[field] for field in changes}
+    print(f"Profile {profile} · tenant {current['tenant_id']} · unchanged gateway "
+          f"{current['gateway_host']}:{current['gateway_port'] or 443}")
+    print("Current", json.dumps(previous))
+    if previous == changes:
+        print("Tunnel settings already match.")
+        return
+    print("Proposed", json.dumps(changes))
+    if input("Type APPLY to change this profile for tests and collection: ").strip() != "APPLY":
+        print("Profile unchanged.")
+        return
+    saved = call(path, "PATCH", changes)
+    if any(saved.get(field) != value or field not in saved for field, value in changes.items()):
+        raise RuntimeError("Registry returned unexpected settings. Verify the saved profile before use.")
+    print("Saved", json.dumps(changes))
+
+
 def assign_site(call, profile):
     validate_id(profile)
     connection = call("connections/" + profile)
@@ -355,16 +386,23 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("import").add_argument("driver", choices=["checkpoint"])
     commands.add_parser("assign").add_argument("profile")
+    switch = commands.add_parser("set-tunnel")
+    switch.add_argument("profile")
+    switch.add_argument("tunnel", choices=["ssl", "ipsec"])
+    switch.add_argument("--transport", choices=["udp", "auto", "kernel", "tcpt"])
+    switch.add_argument("--ike-version", choices=["auto", "1", "2"])
     debug = commands.add_parser("debug")
     debug.add_argument("profile")
     debug.add_argument("--device-id", type=int)
     args = parser.parse_args()
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        parser.error("Use an interactive terminal for the one-time sign-in link.")
+        parser.error("Use an interactive terminal for VPN commands.")
     with requests.Session() as session:
         call = client(session)
         if args.action == "import":
             return import_checkpoint(call)
+        if args.action == "set-tunnel":
+            return set_tunnel(call, args.profile, args.tunnel, args.transport, args.ike_version)
         if args.action == "assign":
             return assign_site(call, args.profile)
         return run(call, args.profile, args.device_id)

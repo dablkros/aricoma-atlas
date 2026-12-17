@@ -85,10 +85,18 @@ class RuntimeManagerTests(unittest.TestCase):
             (folder / 'policy').write_text(json.dumps({'gateway': 'vpn.example.org', 'gateway_address': '8.8.8.8'}))
             manager = runtime.Runtime(client, Path(directory))
             for role in ('worker', 'browser', 'collector'):
-                manager.launch(role, key)
+                with patch.object(runtime, 'tenant_keys', return_value=Path('/etc/atlas-checkpoint-known-hosts/7')) as keys:
+                    manager.launch(role, key, tenant=7)
+                if role == 'collector':
+                    keys.assert_called_once_with(7)
+                else:
+                    keys.assert_not_called()
                 args = client.containers.create.call_args
                 self.assertEqual(args.args, ('sha256:fixture',))
                 options = args.kwargs
+                if role == 'collector':
+                    self.assertEqual(options['volumes']['/etc/atlas-checkpoint-known-hosts/7'],
+                                     {'bind': '/run/atlas/ssh/known_hosts', 'mode': 'ro'})
                 self.assertNotIn('ports', options)
                 self.assertNotIn('privileged', options)
                 self.assertEqual(options['cap_drop'], ['ALL'])
@@ -130,6 +138,23 @@ class RuntimeManagerTests(unittest.TestCase):
             worker.attrs['Config']['Labels'][runtime.SESSION] = 'c' * 32
             with self.assertRaises(ValueError):
                 manager.launch('collector', key)
+
+    def test_collector_keys_reject_cross_tenant_paths_and_unsafe_files(self):
+        import stat
+        runtime = module("runtime")
+        directory = Mock(st_mode=stat.S_IFDIR | 0o700, st_uid=0)
+        regular = Mock(st_mode=stat.S_IFREG | 0o644, st_uid=0)
+        with patch.object(Path, "lstat", side_effect=[directory, regular]):
+            self.assertEqual(runtime.tenant_keys(7), runtime.HOST_KEYS / "7")
+        with patch.object(Path, "lstat", side_effect=[directory, FileNotFoundError()]):
+            self.assertIsNone(runtime.tenant_keys(9))
+        for value in (None, True, "../7", -1):
+            with self.assertRaises(ValueError):
+                runtime.tenant_keys(value)
+        for mode, uid in ((stat.S_IFLNK, 0), (stat.S_IFREG | 0o666, 0), (stat.S_IFREG | 0o644, 12002)):
+            with patch.object(Path, "lstat", side_effect=[directory, Mock(st_mode=mode, st_uid=uid)]):
+                with self.assertRaises(ValueError):
+                    runtime.tenant_keys(7)
 
     def test_tun_rejects_regular_file_and_missing_device(self):
         runtime = module("runtime")

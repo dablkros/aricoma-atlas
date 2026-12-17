@@ -45,6 +45,8 @@ Offline testy z koreňa checkoutu v prostredí s nainštalovanými requirements 
 PYTHONPATH=tests python3 -m unittest tests/test_ansible_backend.py tests/test_backend_runtime.py tests/test_f5_raw.py tests/test_checkpoint*.py tests/test_cisco*.py tests/test_forti*.py tests/test_prophylaxis*.py tests/test_vpn*.py
 ```
 
+Pre dynamický Check Point SNX použi namiesto zdieľaného súboru nižšie [samostatný súbor pre tenanta](../checkpoint-snx.md#f5-collector-host-keys).
+
 Pred nasadením zastav plánované zbery v labáku. `atlasctl deploy` znovu vytvára aj VPN kontajnery. Over odtlačok hostiteľského kľúča voči nezávislému dôveryhodnému zdroju. Do súboru vlož iba overený záznam OpenSSH pre konkrétnu IP. Zachovaj ostatné záznamy. V prípade prekrývajúcich sa zákazníckych IP s rôznymi kľúčmi použi izolované lab prostredie. Zdieľaný súbor nerozlišuje tenantov.
 
 ```bash
@@ -113,5 +115,5 @@ Porovnaj celý zoznam a posledný objekt s manuálnym výstupom rovnakého použ
 - Bez živého testu nemožno overiť správanie TMOS pri chybách, reuse ani úplnosť certifikátov. Korektný EOF a rc 0 nedokazujú, že zariadenie vrátilo všetky objekty. Detekcia hlášok je heuristická. Aj varovanie na stderr môže spôsobiť chybu.
 - Vzorka JSON neurčuje všetky chybové stavy. Používame `completed`, `partial`, `failed`, bezpečný kód v `error` a null čas pri nevykonanom príkaze. `device_type` je pre tento POC `load-balancer`, model je z NetBoxu. Citlivé reťazce sa redigujú, okrajové medzery a konce riadkov sa normalizujú.
 - Predvolený limit je 1 048 576 bajtov na príkaz. Pri prekročení, stránkovaní alebo neúplnom EOF sa neúplný text zahodí a export má `truncated=true`. Pri timeoute sa text zahodí a stav je `timeout`. Limit na stiahnutie súboru je 64 MiB. Dve uložené reprezentácie zväčšujú spotrebu disku.
-- Predvolené timeouty SSH sú 10 s na spojenie a 120 s na príkaz. Runner pre raw používa najmenej 900 s na úlohu, štandardný VPN klient predvolene čaká 330 s. Dlhý beh môže skončiť skôr na VPN klientovi. Dynamický Check Point SNX kolektor nemá v tomto POC pripravený samostatný mount known_hosts. Bez kľúčov F5 spojenie odmietne. Pri zlyhaní VPN pred začatím zberu môže vzniknúť len chyba behu bez F5 súboru.
+- Predvolené timeouty SSH sú 10 s na spojenie a 120 s na príkaz. Runner pre raw používa najmenej 900 s na úlohu, štandardný VPN klient predvolene čaká 330 s. Dlhý beh môže skončiť skôr na VPN klientovi. Dynamický Check Point SNX kolektor číta iba [overené SSH kľúče daného tenanta](../checkpoint-snx.md#f5-collector-host-keys). Bez kľúčov F5 spojenie odmietne. Pri zlyhaní VPN pred začatím zberu môže vzniknúť len chyba behu bez F5 súboru.
 - Nevykonalo sa nasadenie, zákaznícky test, zmena BIG-IP, migrácia iných výrobcov ani rozšírenie diagnostického balíka.

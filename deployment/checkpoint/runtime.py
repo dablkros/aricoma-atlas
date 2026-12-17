@@ -6,11 +6,31 @@ Only this module talks to the Docker Engine. No Docker options come from RPC.
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import stat
 
 MANAGED = 'org.aricoma.atlas.checkpoint'
 COMPONENT = 'atlas.component'
 SESSION = 'atlas.session_id'
 ROOT = Path('/run/atlas-checkpoint')
+HOST_KEYS = Path('/etc/atlas-checkpoint-known-hosts')
+
+
+def tenant_keys(tenant):
+    # Only the broker's registry-checked tenant may select a trust file.
+    # The worker has write access to /lease, so never use its policy file for this.
+    if type(tenant) is not int or tenant <= 0:
+        raise ValueError('invalid_tenant')
+    path = HOST_KEYS / str(tenant)
+    for entry, expected in ((HOST_KEYS, stat.S_ISDIR), (path, stat.S_ISREG)):
+        try:
+            meta = entry.lstat()
+        except FileNotFoundError:
+            return None
+        if not expected(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
+            raise ValueError('unsafe_tenant_host_keys')
+    return path
+
+
 ROLES = ('browser', 'collector', 'worker')
 IMAGES = {role: f'atlas-checkpoint-{role}:6.7.2' for role in ROLES}
 
@@ -61,7 +81,7 @@ class Runtime:
         labels = resource.attrs.get('Labels') or resource.attrs.get('Config', {}).get('Labels') or {}
         return all(labels.get(k) == v for k, v in self.labels(key, role).items())
 
-    def launch(self, role, key):
+    def launch(self, role, key, *, tenant=None):
         self.key(key)
         if role not in ROLES:
             raise ValueError('invalid_role')
@@ -117,6 +137,10 @@ class Runtime:
                 'net.ipv4.conf.default.disable_policy': '0',
             }, extra_hosts={policy['gateway']: policy['gateway_address']})
             kwargs['tmpfs']['/run'] = 'rw,nosuid,nodev,size=16m'
+        if role == 'collector':
+            keys = tenant_keys(tenant)
+            if keys is not None:
+                kwargs['volumes'][str(keys)] = {'bind': '/run/atlas/ssh/known_hosts', 'mode': 'ro'}
         if role == 'browser':
             # Docker SDK expects the JSON content here, not a CLI file path.
             profile = Path(__file__).with_name('browser-seccomp.json').read_text()
