@@ -327,6 +327,12 @@ class InteractiveConnectivityTests(unittest.TestCase):
         call.assert_called_once_with("connections/example")
 
     def test_cli_only_import_and_site_assignment(self):
+        self.exercise_import([""], ("ssl-vpn", "ssl", None, None))
+
+    def test_cli_explicit_ipsec_import(self):
+        self.exercise_import(["ipsec", "", ""], ("ipsec", "ipsec", "udp", "auto"))
+
+    def exercise_import(self, tunnel_answers, expected):
         from scripts import vpn_debug
         from atlas.vpn.import_service import VPNProfileImportService
         deps = self.client.app.state.dependencies
@@ -338,7 +344,7 @@ class InteractiveConnectivityTests(unittest.TestCase):
             return response.json()
         endpoint = "/v1/vpn/checkpoint/cli-discover?tenant=1&gateway=vpn.example.org&profile=demo"
         answers = ["1", "30", "demo", "vpn.example.org", "8.8.8.8", "", "vpn_demo",
-                   "y", "sso.example.org", "", "", "", "CREATE", "y", "20", "ASSIGN"]
+                   "y", "sso.example.org", *tunnel_answers, "CREATE", "y", "20", "ASSIGN"]
         with patch.dict(os.environ, ATLAS_CHECKPOINT_ORIGIN="", ATLAS_CHECKPOINT_CLI="0"):
             self.assertEqual(cli.post(endpoint).status_code, 503)
         with (patch.dict(os.environ, ATLAS_CHECKPOINT_ORIGIN="", ATLAS_CHECKPOINT_CLI="1"),
@@ -351,7 +357,8 @@ class InteractiveConnectivityTests(unittest.TestCase):
             self.assertEqual(record.checkpoint_login, "vpn_demo")
             self.assertEqual(record.checkpoint_gateway_ipv4, "8.8.8.8")
             self.assertIn("sso.example.org", record.checkpoint_auth_hosts)
-            self.assertEqual((record.checkpoint_browser, record.transport_type), ("ssh", "udp"))
+            self.assertEqual(record.checkpoint_browser, "ssh")
+            self.assertEqual((record.protocol, record.tunnel_type, record.transport_type, record.ike_version), expected)
             self.assertEqual(deps.vpn.assignment_options(1)["sites"][0]["connection_id"], "demo")
 
     def test_debug_grant_is_scoped_to_cli_session_and_netbox_device(self):

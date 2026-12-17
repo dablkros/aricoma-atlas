@@ -9,7 +9,7 @@
     <script src="/static/auth-browser.js?v=20261213-1" defer></script>
     <link rel="stylesheet" href="/static/workstations.css">
     <script src="/static/workstations.js" defer></script>
-    <script src="/static/app.js?v=20261213-3" defer></script>
+    <script src="/static/app.js?v=20261217-1" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
@@ -473,8 +473,8 @@
             <div class="inventory-fields">
               <div class="field-group">
                 <label for="vpn-import-tunnel">Tunnel type</label>
-                <select id="vpn-import-tunnel"><option value="ipsec">IPsec</option><option value="ssl">SSL</option></select>
-                <div class="field-group" id="vpn-import-ipsec">
+                <select id="vpn-import-tunnel"><option value="ssl">SSL</option><option value="ipsec">IPsec</option></select>
+                <div class="field-group" id="vpn-import-ipsec" hidden>
                   <label for="vpn-import-transport">IPsec transport</label>
                   <select id="vpn-import-transport">
                     <option value="udp">UDP – Userspace TUN</option>

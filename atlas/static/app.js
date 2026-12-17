@@ -3628,10 +3628,10 @@ async function vpnImportFormatChanged() {
   }
   vpnImport.port.removeAttribute('aria-invalid');
   vpnImport.port.value = '443';
-  vpnImport.tunnel.value = 'ipsec';
+  vpnImport.tunnel.value = 'ssl';
   vpnImport.transport.value = 'udp';
   vpnImport.ike.value = 'auto';
-  vpnImport.ipsec.hidden = false;
+  vpnImport.ipsec.hidden = true;
   vpnImport.browser.value = 'isolated';
   vpnImport.provider.value = 'entra';
   vpnImport.authHosts.value = '';

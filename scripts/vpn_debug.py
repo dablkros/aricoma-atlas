@@ -134,7 +134,7 @@ def import_checkpoint(call):
     if input("Include Microsoft Entra ID domains? [y/N] ").strip().lower() == "y":
         domains.extend(["login.microsoftonline.com", "aadcdn.msauth.net", "aadcdn.msftauth.net"])
     domains.extend(input("Additional verified sign-in domains (space separated): ").lower().split())
-    tunnel = input("Tunnel ipsec/ssl [ipsec]: ").strip() or "ipsec"
+    tunnel = input("Tunnel ssl/ipsec [ssl]: ").strip().lower() or "ssl"
     if tunnel not in ("ipsec", "ssl"):
         raise RuntimeError("Invalid tunnel type.")
     body = dict(connection_id=profile, name=profile, tenant_id=tenant, management_vrf_id=vrf,

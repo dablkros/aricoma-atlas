@@ -33,7 +33,8 @@ Collection and the browser UI still require Atlas HTTPS.
 Choose the local NetBox tenant and its management VRF. Enter a unique profile
 ID, gateway FQDN and optional verified IPv4 override. Select an exact discovered
 SAML method. Explicitly approve any extra login domains after verifying them.
-IPsec defaults to UDP and automatic IKE. Review the profile and type CREATE.
+Press Enter for SSL or type ipsec for IPsec with UDP and automatic IKE by default.
+Review the profile and type CREATE.
 This creates a registry record without replacing any existing profile.
 Review the Site's current connection before typing ASSIGN. This changes the
 Site in NetBox. If needed, resume later with sudo atlasctl vpn assign CONNECTION_ID.
@@ -148,10 +149,12 @@ or change to the worker accept policy is required.
 
 ## Tunnel and transport
 
-New Check Point SAML profiles use protocol ipsec, tunnel_type ipsec,
-transport_type udp and ike_version auto. Registry migration v5 records the prior
+The web and CLI import forms default new Check Point SAML profiles to SSL
+(protocol ssl-vpn, tunnel_type ssl). Existing profiles keep their saved settings.
+Selecting IPsec during import defaults to UDP and automatic IKE.
+Registry migration v5 records the prior
 kernel setting on legacy IPsec rows. To try UDP on an existing connection, open
-**Test VPN**, choose **UDP – Userspace TUN**, leave IKE on **Auto** and select
+**Test VPN**, select **IPsec**, choose **UDP – Userspace TUN**, leave IKE on **Auto** and select
 **Save VPN settings**. This affects tests and collection. Re-import is unnecessary.
 Explicit transport choices persist through unrelated profile edits. The PATCH
 endpoint also accepts transport_type alone. SSL uses protocol ssl-vpn and
