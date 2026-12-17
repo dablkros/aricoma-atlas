@@ -39,6 +39,8 @@ Usage:
   sudo atlasctl zabbix logs [docker compose logs options]
   sudo atlasctl integrations cisco test
   sudo atlasctl vpn checkpoint-status
+  sudo atlasctl vpn import checkpoint
+  sudo atlasctl vpn assign CONNECTION_ID
   sudo atlasctl vpn debug CONNECTION_ID [--device-id ID]
   sudo atlasctl vpn list [--tenant-id ID]
   sudo atlasctl vpn show CONNECTION_ID
@@ -590,8 +592,7 @@ main() {
         vpn)
             shift
             case "${1:-}" in
-                debug)
-                    shift
+                debug|import|assign)
                     cd "$ATLAS_ROOT"
                     # Use the caller's short-lived Atlas session, never the service identity.
                     if [[ "${SUDO_USER:-root}" == root ]]; then

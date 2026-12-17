@@ -672,8 +672,11 @@ def main():
         else:
             info("Zabbix was not selected; skipping stage")
         deploy_backend(args)
-        if "atlas" in proxy["services"] and not args.prepare_only:
-            run_script(SCRIPTS_DIR / "deploy_checkpoint.py")
+        if not args.prepare_only:
+            if "atlas" in proxy["services"] or Path("/etc/atlas/checkpoint-origin").is_file():
+                run_script(SCRIPTS_DIR / "deploy_checkpoint.py")
+            elif Path("/usr/local/lib/atlas-checkpoint/cli-only").is_file():
+                run_script(SCRIPTS_DIR / "deploy_checkpoint.py", args=["--worker-only"])
         deploy_proxy(args)
 
         print_result(

@@ -278,23 +278,36 @@ def _debug_session(request, run):
         return grant
 
 
+def _cli_only():
+    return os.getenv("ATLAS_CHECKPOINT_CLI") == "1" and not os.getenv("ATLAS_CHECKPOINT_ORIGIN")
+
+
+@router.post("/checkpoint/cli-discover")
+def cli_discover(request: Request, profile: str, tenant: int, gateway: str,
+                 port: int = 443, gateway_ipv4: str | None = None):
+    admin, _ = _cli_owner(request)
+    if not (_cli_only() or os.getenv("ATLAS_CHECKPOINT_ORIGIN")):
+        raise AtlasError(503, "checkpoint_disabled", "Enable the Check Point runtime first.")
+    return interactive.discover_methods(request, admin, profile, tenant, gateway, port, gateway_ipv4)
+
+
 @router.post("/connections/{connection_id}/debug", status_code=202)
 def start_debug(connection_id: str, body: DebugTarget, request: Request):
     owner = _cli_owner(request)
-    if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", os.getenv("ATLAS_CHECKPOINT_ORIGIN", "")):
-        raise AtlasError(503, "checkpoint_disabled", "Configure the Atlas HTTPS origin.")
+    if not _cli_only() and not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", os.getenv("ATLAS_CHECKPOINT_ORIGIN", "")):
+        raise AtlasError(503, "checkpoint_disabled", "Enable Check Point CLI or configure the Atlas HTTPS origin.")
     service = request.app.state.dependencies.vpn_test
     if not service:
         raise AtlasError(503, "vpn_worker_unavailable", "VPN worker unavailable.")
     profile = _translate(lambda: service.registry.get(connection_id))
     if profile.driver != "checkpoint-snx" or profile.checkpoint_browser != "ssh":
-        raise AtlasError(422, "debug_profile", "Select an enabled Check Point profile with paired sign-in.")
+        raise AtlasError(422, "debug_profile", "Select an enabled Check Point profile with SSH sign-in.")
     target = _test_translate(lambda: service.run(connection_id, device_id=body.device_id,
                                                 target_port=22, checkpoint_only=True,
                                                 request_id=get_request_id(request)))
     if not isinstance(target, InteractiveTestTarget) or target.connection.checkpoint_browser != "ssh":
         raise AtlasError(409, "debug_profile", "Refresh the Check Point profile.")
-    state = interactive.launch_test(owner, target, debug=True)
+    state = interactive.launch_test(owner, target, debug=True, cli_only=_cli_only())
     return {"run": state.operation_id, "target": target.address}
 
 
@@ -305,7 +318,9 @@ def debug_status(run: str, request: Request, response: Response):
     grant.last_poll = time.monotonic()
     state = grant.state()
     data = {"state": state, **grant.tunnel_status()}
-    if state == "SSH_LINK":
+    if state == "SSH_LINK" and grant.cli_only:
+        data["direct"] = True
+    elif state == "SSH_LINK":
         data["signin"] = os.environ["ATLAS_CHECKPOINT_ORIGIN"] + "/#atlas-debug=" + grant.debug_ticket
     if state == "FINISHED":
         data.update(cleaned=grant.cleaned, reason=grant.result.reason_code, message=grant.result.message,
@@ -315,11 +330,19 @@ def debug_status(run: str, request: Request, response: Response):
     return data
 
 
+@router.post("/debug/{run}/cli-link")
+def cli_link(run: str, request: Request):
+    grant = _debug_session(request, run)
+    if not grant.cli_only or not _cli_only():
+        raise AtlasError(403, "debug_denied", "Direct sign-in is disabled.")
+    return interactive.claim_local_link(grant)
+
+
 @router.post("/debug/claim")
 def claim_debug(body: DebugClaim, request: Request):
     admin, _, _ = browser_session(request)
     with interactive.lock:
-        grant = next((g for g in interactive.active.values() if g.debug_ticket and g.user[0] == admin
+        grant = next((g for g in interactive.active.values() if g.debug_ticket and not g.cli_only and g.user[0] == admin
                       and hmac.compare_digest(g.debug_ticket, body.ticket)), None)
     if not grant:
         raise AtlasError(403, "debug_denied", "Check the Atlas administrator and sign-in link.")

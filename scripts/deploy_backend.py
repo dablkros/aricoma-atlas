@@ -56,6 +56,7 @@ OPENBAO_URL = "http://127.0.0.1:18200"
 BACKEND_SECRET_PATH = "backend"
 OPERATOR_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,256}")
 ADMIN_BOOTSTRAP_PATH = Path(".runtime/auth/bootstrap-admin.json")
+CHECKPOINT_CLI = Path("/usr/local/lib/atlas-checkpoint/cli-only")
 CHECKPOINT_ORIGIN = Path("/etc/atlas/checkpoint-origin")
 ADMIN_MARKER_PATH = Path(".runtime/auth/admin-configured")
 PPP_DEVICE_PATH = Path("/dev/ppp")
@@ -861,6 +862,11 @@ def prepare_runtime(
         if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", origin):
             raise ValueError("Invalid Check Point origin")
         environment["ATLAS_CHECKPOINT_ORIGIN"] = origin
+        volumes.append("/run/atlas-checkpoint:/run/atlas-checkpoint:ro")
+    elif CHECKPOINT_CLI.is_file():
+        if network["listen_address"] != "127.0.0.1" or network["host_port"] != 8081:
+            raise ValueError("Check Point CLI requires the loopback backend at 127.0.0.1:8081")
+        environment["ATLAS_CHECKPOINT_CLI"] = "1"
         volumes.append("/run/atlas-checkpoint:/run/atlas-checkpoint:ro")
     service_networks = {"openbao": {}, "netbox": {}, "vpn_control": {}}
     external_networks = {

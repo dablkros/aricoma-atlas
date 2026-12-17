@@ -64,6 +64,7 @@ class Grant:
     testing: bool = False
     stability_test: bool = False
     debug_ticket: str | None = field(default=None, repr=False)
+    cli_only: bool = False
     debug_command: bytes | None = None
     debug_requested: int = 0
     closing: bool = False
@@ -176,6 +177,8 @@ def _lease(grant, targets):
         payload["test_target"] = targets[0]
         if grant.debug_ticket:
             payload["debug"] = True
+            if grant.cli_only:
+                payload["cli"] = True
         if grant.stability_test:
             payload["stability_test"] = True
     else:
@@ -479,9 +482,9 @@ def start_connectivity_test(request: Request, target: InteractiveTestTarget, *, 
     return launch_test(user, target, stability_test=stability_test)
 
 
-def launch_test(user, target, *, stability_test=False, debug=False):
+def launch_test(user, target, *, stability_test=False, debug=False, cli_only=False):
     grant = Grant(secrets.token_hex(16), user, target.connection, None, testing=True,
-                  stability_test=stability_test, debug_ticket=secrets.token_hex(32) if debug else None)
+                  stability_test=stability_test, cli_only=cli_only, debug_ticket=secrets.token_hex(32) if debug else None)
     with lock:
         if any(g.result is None for g in active.values()):
             raise AtlasError(409, "vpn_test_busy", "Another Check Point session is in progress")
@@ -662,12 +665,16 @@ def approved_method(request: Request, profile: str, tenant: int, gateway: str, p
     origin = os.environ.get("ATLAS_CHECKPOINT_ORIGIN")
     if not user or not origin or request.headers.get("origin") != origin:
         raise AtlasError(403, "authentication_denied", "Access denied")
+    return discover_methods(request, user[0], profile, tenant, gateway, port, gateway_ipv4)
+
+
+def discover_methods(request, admin, profile, tenant, gateway, port, gateway_ipv4):
     from atlas.vpn.service import VPNRegistryError
     try:
         request.app.state.dependencies.vpn._tenant(tenant)
     except VPNRegistryError as exc:
         raise AtlasError(exc.status_code, exc.code, "Customer validation failed") from None
-    frame = dict(profile=profile, tenant=tenant, gateway=gateway, admin=user[0], port=port, discover=True)
+    frame = dict(profile=profile, tenant=tenant, gateway=gateway, admin=admin, port=port, discover=True)
     if gateway_ipv4 is not None:
         try:
             frame["gateway_ipv4"] = public_gateway_ipv4(gateway_ipv4)

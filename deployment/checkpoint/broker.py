@@ -128,7 +128,8 @@ def lease(conn):
             conn.sendall(b"ssh_unconfigured\n")
             return
     if validated.debug:
-        if not local or "workstation" not in profile or profile.get("gateway_address") in validated.targets:
+        manual = validated.cli and Path(__file__).with_name("cli-only").is_file()
+        if not local or ("workstation" not in profile and not manual) or profile.get("gateway_address") in validated.targets:
             conn.sendall(b"ssh_unconfigured\n")
             return
         profile["debug"] = True

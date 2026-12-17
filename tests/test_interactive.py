@@ -269,6 +269,34 @@ class InteractiveConnectivityTests(unittest.TestCase):
         self.start = "/v1/vpn/connections/example/test"
         self.body = {"device_id": 101, "target_port": 22}
 
+    def test_cli_only_import_and_site_assignment(self):
+        from scripts import vpn_debug
+        from atlas.vpn.import_service import VPNProfileImportService
+        deps = self.client.app.state.dependencies
+        deps.vpn_import = VPNProfileImportService(deps.vpn, None)
+        cli = TestClient(self.client.app, headers={"Authorization":"Bearer one","X-Atlas-CLI":"1"})
+        def call(path, method="GET", body=None):
+            response = cli.request(method, "/v1/vpn/" + path, json=body)
+            self.assertLess(response.status_code, 300, response.text)
+            return response.json()
+        endpoint = "/v1/vpn/checkpoint/cli-discover?tenant=1&gateway=vpn.example.org&profile=demo"
+        answers = ["1", "30", "demo", "vpn.example.org", "8.8.8.8", "", "vpn_demo",
+                   "y", "sso.example.org", "", "", "", "CREATE", "y", "20", "ASSIGN"]
+        with patch.dict(os.environ, ATLAS_CHECKPOINT_ORIGIN="", ATLAS_CHECKPOINT_CLI="0"):
+            self.assertEqual(cli.post(endpoint).status_code, 503)
+        with (patch.dict(os.environ, ATLAS_CHECKPOINT_ORIGIN="", ATLAS_CHECKPOINT_CLI="1"),
+              patch.object(auth, "socket") as sockets, patch("builtins.input", side_effect=answers)):
+            self.assertEqual(self.client.post(endpoint).status_code, 403)
+            control = sockets.socket.return_value.__enter__.return_value
+            control.makefile.return_value.readline.return_value = b'{"methods":["vpn_demo"]}'
+            vpn_debug.import_checkpoint(call)
+            record = deps.vpn.get("demo")
+            self.assertEqual(record.checkpoint_login, "vpn_demo")
+            self.assertEqual(record.checkpoint_gateway_ipv4, "8.8.8.8")
+            self.assertIn("sso.example.org", record.checkpoint_auth_hosts)
+            self.assertEqual((record.checkpoint_browser, record.transport_type), ("ssh", "udp"))
+            self.assertEqual(deps.vpn.assignment_options(1)["sites"][0]["connection_id"], "demo")
+
     def test_debug_grant_is_scoped_to_cli_session_and_netbox_device(self):
         from scripts import vpn_debug
         cli = TestClient(self.client.app, headers={"Authorization":"Bearer one", "X-Atlas-CLI":"1"})
@@ -293,6 +321,7 @@ class InteractiveConnectivityTests(unittest.TestCase):
         self.assertEqual(cli.get(url, headers={"Authorization":"Bearer two"}).status_code, 403)
         self.assertEqual(self.client.get(url).status_code, 403)
         self.assertEqual(cli.post(url + "/probe/nc").status_code, 409)
+        self.assertEqual(cli.post(url + "/cli-link").status_code, 403)
         grant.folder = self.root
         claim = "/v1/vpn/debug/claim"
         headers = {"x-forwarded-proto":"https"}
@@ -327,6 +356,10 @@ class InteractiveConnectivityTests(unittest.TestCase):
     def test_debug_cli_broker_and_cleanup(self):
         self.exercise("debug")
 
+    def test_cli_only_manual_ssh_callback_and_cleanup(self):
+        with patch.dict(os.environ, ATLAS_CHECKPOINT_ORIGIN="", ATLAS_CHECKPOINT_CLI="1"):
+            self.exercise("manual")
+
     def exercise(self, outcome):
         import json
         import runpy
@@ -335,7 +368,8 @@ class InteractiveConnectivityTests(unittest.TestCase):
         import time
         from unittest.mock import Mock
 
-        debug = outcome == "debug"
+        manual = outcome == "manual"
+        debug = manual or outcome == "debug"
         local = outcome == "ssh" or debug
         if outcome == "ssh":
             self.body["stability_test"] = True
@@ -344,6 +378,9 @@ class InteractiveConnectivityTests(unittest.TestCase):
             self.assertEqual(changed.status_code, 200, changed.text)
             self.assertEqual(changed.json()["checkpoint_browser"], "ssh")
         lease = runpy.run_path("deployment/checkpoint/broker.py")["lease"]
+        if manual:
+            lease.__globals__["__file__"] = str(self.root / "broker.py")
+            (self.root / "cli-only").touch()
         policy = self.root / "policy.json"
         policy.write_text(json.dumps({"enabled": True, "profiles": {"example": {
             "approved": True, "tenant": 1, "admin": "admin", "gateway": "vpn.example.org",
@@ -369,6 +406,17 @@ class InteractiveConnectivityTests(unittest.TestCase):
                 self.assertEqual(policy_data["stability_test"], outcome == "ssh")
                 if debug:
                     self.assertTrue(policy_data["debug"])
+                    if manual:
+                        link = self.enterContext(socket.socket(socket.AF_UNIX))
+                        link.bind(str(folder / "local-url"))
+                        link.listen()
+                        link.settimeout(4)
+                        def deliver():
+                            with link.accept()[0] as peer:
+                                peer.sendall(b"https://vpn.example.org/login?session=synthetic\n")
+                        threading.Thread(target=deliver, daemon=True).start()
+                        (folder / "filtered").touch()
+                        return "a" * 64
                     (folder / "authenticated").touch()
                     (folder / "address").write_text("192.0.2.5")
                     (folder / "debug_ready").touch()
@@ -398,7 +446,7 @@ class InteractiveConnectivityTests(unittest.TestCase):
                                      browser="ssh" if local else "isolated", targets=list(request.targets)),
                                  runtime=lambda: Mock(),
                                  os=SimpleNamespace(chown=Mock()), docker=Mock(), cleanup=cleanup)
-        if debug:
+        if debug and not manual:
             lease.__globals__["ssh_accounts"] = lambda operator: {"workstation":"atlasws-paired"}
         thread = threading.Thread(target=broker, daemon=True)
         thread.start()
@@ -412,6 +460,20 @@ class InteractiveConnectivityTests(unittest.TestCase):
                 data = res.json()
                 if "run" in data:
                     self.addCleanup(auth.active.pop, data["run"], None)
+                if data.get("direct"):
+                    self.assertNotIn("signin", data)
+                    self.assertEqual(cli.post("/v1/vpn/" + path + "/cli-link",
+                                               headers={"Authorization":"Bearer two"}).status_code, 403)
+                if path.endswith("/cli-link"):
+                    self.assertTrue(manual)
+                    self.assertEqual(data["url"], "https://vpn.example.org/login?session=synthetic")
+                    self.assertEqual(res.headers["cache-control"], "no-store")
+                    self.assertEqual(cli.post("/v1/vpn/" + path).status_code, 409)
+                    folder = folders[0]
+                    (folder / "authenticated").touch()
+                    (folder / "address").write_text("192.0.2.5")
+                    (folder / "debug_ready").touch()
+                    (folder / "diagnostics").write_text('{"keepalive":"confirmed","attempts":[]}')
                 if path.endswith("/probe/nc"):
                     folder = folders[0]
                     self.assertTrue((folder / "debug_ready").exists())

@@ -6,6 +6,54 @@ and assigns it to a NetBox Site. Test VPN and Prophylaxia resolve authorized
 management targets through the existing registry and NetBox integration.
 No per-customer `/etc/atlas/checkpoint.json` is required.
 
+## CLI import and testing without Atlas HTTPS
+
+On an existing Ubuntu Atlas lab VM (including ARM64), use an ordinary SSH
+operator login with sudo. The deployment still needs its configured NetBox,
+OpenBao and other service dependencies. No Atlas UI hostname, Atlas CA
+installation on the Mac or workstation enrollment is required for manual SSH.
+The VPN gateway and identity provider still require valid HTTPS.
+
+From the updated source checkout on the VM, enable the mode once.
+
+    sudo ATLAS_CHECKPOINT_CLI=1 ATLAS_CHECKPOINT_SSH_USER="$USER" ./update.sh
+    sudo atlasctl vpn checkpoint-status
+    sudo atlasctl vpn import checkpoint
+
+The root-owned cli-only flag and SSH login persist across updates.
+Use sudo ATLAS_CHECKPOINT_CLI=0 ./update.sh to disable CLI-only mode.
+A configured Atlas HTTPS service or checkpoint-origin takes precedence.
+With CLI-only enabled, deployment builds the native worker image and connects
+the backend to the broker. The backend must listen on 127.0.0.1:8081.
+Collection and the browser UI still require Atlas HTTPS.
+
+Choose the local NetBox tenant and its management VRF. Enter a unique profile
+ID, gateway FQDN and optional verified IPv4 override. Select an exact discovered
+SAML method. Explicitly approve any extra login domains after verifying them.
+IPsec defaults to UDP and automatic IKE. Review the profile and type CREATE.
+This creates a registry record without replacing any existing profile.
+Review the Site's current connection before typing ASSIGN. This changes the
+Site in NetBox. If needed, resume later with sudo atlasctl vpn assign CONNECTION_ID.
+
+    sudo atlasctl vpn debug CONNECTION_ID
+
+Select the proof device on this VM. When SSH_REQUIRED appears, open a second
+terminal on the Mac. Replace operator@arm-vm.example.org with the authorized
+login and verified VM hostname. Check the SSH host key independently first.
+Use a free local port 7779 and no other SSH forwarding configuration.
+
+    ssh -F /dev/null -T -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
+      -L 127.0.0.1:7779:/run/atlas-checkpoint/ssh/callback operator@arm-vm.example.org \
+      /usr/bin/python3 -I /usr/local/lib/atlas-checkpoint/ssh_session.py
+
+The VM must allow local stream-local forwarding. If workstation bindings
+already exist, only the registered agent can attach. In that case skip the
+second terminal and leave the paired agent running.
+Open the one-time Check Point URL printed by the first terminal on the same
+Mac. Complete Entra sign-in and any MFA. Keep the link private and avoid
+recording the terminal. Only the CLI session that started the job can retrieve
+the validated URL once. After DEBUG_READY use the commands below.
+
 ## Manual comparison on the Atlas VM
 
 Deploy the updated backend, host broker, CLI and rebuilt worker together.
@@ -17,7 +65,7 @@ Leave the paired Mac online. Use an interactive terminal on the Ubuntu VM.
 Use the saved connection ID and select the assigned NetBox device by numeric ID.
 Alternatively append --device-id ID. The backend checks the Site, tenant, VRF
 and device before starting a disposable worker. Only one session can run.
-On the paired Mac, open the one-time Atlas link printed in the terminal,
+For HTTPS deployments, on the paired Mac open the one-time Atlas link printed in the terminal,
 confirm the session as the same Atlas administrator and complete the usual
 identity provider sign-in. Keep the link private.
 

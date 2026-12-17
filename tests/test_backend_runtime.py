@@ -489,6 +489,23 @@ class BackendRuntimeTests(unittest.TestCase):
         self.environment.stop()
         self.temporary.cleanup()
 
+    def test_cli_only_checkpoint_mount_is_opt_in_and_https_takes_precedence(self):
+        marker = self.root / "cli-only"
+        with patch.object(deploy_backend, "CHECKPOINT_CLI", marker):
+            def backend(urls):
+                compose = deploy_backend.prepare_runtime(self.config, self.root, urls)
+                return yaml.safe_load(compose.read_text())["services"]["backend"]
+            mount = "/run/atlas-checkpoint:/run/atlas-checkpoint:ro"
+            self.assertNotIn(mount, backend(self.ui_urls)["volumes"])
+            marker.touch()
+            cli = backend(self.ui_urls)
+            self.assertIn(mount, cli["volumes"])
+            self.assertEqual(cli["environment"]["ATLAS_CHECKPOINT_CLI"], "1")
+            self.assertNotIn("ATLAS_CHECKPOINT_ORIGIN", cli["environment"])
+            self.assertEqual(cli["ports"], ["127.0.0.1:8081:8000"])
+            https = backend(dict(self.ui_urls, atlas="https://atlas.example.org"))
+            self.assertNotIn("ATLAS_CHECKPOINT_CLI", https["environment"])
+
     def test_https_network_and_checkpoint_origin_are_scoped_to_backend(self):
         marker = self.root / "checkpoint-origin"
         urls = dict(self.ui_urls, atlas="https://atlas.example.test:8443/")
@@ -873,6 +890,19 @@ class BackendRuntimeTests(unittest.TestCase):
 
 
 class AtlasDeploymentOrderTests(unittest.TestCase):
+    def test_cli_build_targets_native_worker_only(self):
+        from scripts import deploy_checkpoint
+        with patch.object(Path, "is_socket", return_value=True), patch.object(deploy_checkpoint.subprocess, "run") as build:
+            deploy_checkpoint.main(worker_only=True)
+            build.assert_called_once()
+            command = build.call_args.args[0]
+            self.assertEqual(command[command.index("--target") + 1], "worker")
+            self.assertNotIn("--platform", command)
+            build.reset_mock()
+            deploy_checkpoint.main()
+            self.assertEqual(build.call_count, 3)
+
+
     def test_openbao_gate_validates_deployer_and_backend_identities(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

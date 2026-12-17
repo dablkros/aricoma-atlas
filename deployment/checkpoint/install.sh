@@ -18,6 +18,19 @@ if [[ -n "${ATLAS_CHECKPOINT_SSH_USER:-}" ]]; then
     printf '%s\n' "$ATLAS_CHECKPOINT_SSH_USER" > "$user_file"
     mv -fT "$user_file" /usr/local/lib/atlas-checkpoint/ssh-user
 fi
+# Explicit opt-in persists across updates. No URL or user credential in this flag.
+case "${ATLAS_CHECKPOINT_CLI:-}" in
+    1)
+        test -s /usr/local/lib/atlas-checkpoint/ssh-user || test -d /etc/atlas-workstations/bindings || {
+            echo "Configure ATLAS_CHECKPOINT_SSH_USER or pair a workstation first." >&2
+            exit 1
+        }
+        install -o root -g root -m 0644 /dev/null /usr/local/lib/atlas-checkpoint/cli-only
+        ;;
+    0) rm -f /usr/local/lib/atlas-checkpoint/cli-only ;;
+    "") ;;
+    *) echo "ATLAS_CHECKPOINT_CLI must be 0 or 1" >&2; exit 1 ;;
+esac
 python3 -m venv /usr/local/lib/atlas-checkpoint/venv
 /usr/local/lib/atlas-checkpoint/venv/bin/python -m pip install --disable-pip-version-check -r deployment/checkpoint/requirements.txt
 install -o root -g root -m 0644 deployment/checkpoint/browser-seccomp.json /usr/local/lib/atlas-checkpoint/
