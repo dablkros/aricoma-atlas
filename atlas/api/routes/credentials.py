@@ -10,7 +10,7 @@ from fastapi import APIRouter, Request
 from atlas.api.errors import AtlasError
 from atlas.api.operator_auth import validated_operator_token
 from atlas.api.schemas.credentials import CredentialOnboardingRequest
-from atlas.services.credential_onboarding import CredentialOnboardingInvalid
+from atlas.services.credential_onboarding import CredentialOnboardingInvalid, OnboardingDependencyError
 from atlas.services.errors import DependencyError
 
 
@@ -46,6 +46,31 @@ def _translate(operation, *, operation_name: str):
         return operation()
     except CredentialOnboardingInvalid as exc:
         raise AtlasError(422, "credential_onboarding_invalid", str(exc)) from None
+    except OnboardingDependencyError as exc:
+        logger.warning(
+            "credential_onboarding.dependency_failed",
+            extra={
+                "event": "credential_onboarding.dependency_failed",
+                "operation": operation_name, "stage": exc.stage,
+                "device_id": exc.device_id, "upstream_status": exc.upstream_status,
+                "confirmed_writes": exc.writes, "reason_code": exc.reason,
+            },
+        )
+        message = {
+            "openbao_write": "OpenBao did not confirm the credential write.",
+            "netbox_platform": "Could not resolve the NetBox platform.",
+            "netbox_device": f"Could not confirm the NetBox update for device {exc.device_id}.",
+            "verify": "Atlas could not verify the final OpenBao and NetBox state.",
+        }[exc.stage]
+        if exc.upstream_status is not None:
+            message += f" NetBox returned HTTP {exc.upstream_status}."
+        if exc.writes:
+            message += " OpenBao confirmed 1 write." if exc.writes == 1 else f" OpenBao confirmed {exc.writes} writes."
+        message += " Create a new dry-run plan to check what changed before retrying."
+        raise AtlasError(
+            422 if exc.upstream_status in (400, 422) else 503,
+            f"credential_onboarding_{exc.stage}_failed", message,
+        ) from None
     except DependencyError as exc:
         logger.warning(
             "credential_onboarding.dependency_failed",

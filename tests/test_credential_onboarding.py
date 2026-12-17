@@ -1,7 +1,10 @@
 import unittest
+from unittest.mock import patch
 
 from atlas.api.schemas.credentials import CredentialOnboardingRequest
-from atlas.api.routes.credentials import _plan_hash
+from atlas.api.errors import AtlasError
+from atlas.api.routes.credentials import _plan_hash, _translate
+from atlas.services.netbox import NetBoxPatchError
 from atlas.services.credential_onboarding import (
     CredentialOnboardingInvalid,
     CredentialOnboardingService,
@@ -97,7 +100,7 @@ class FakeNetBox:
         device = self.devices[self.device_id_from_endpoint(endpoint)]
         if "platform" in payload:
             device["platform"] = {"id": payload["platform"], "slug": "fortios"}
-        device["custom_fields"] = dict(payload["custom_fields"])
+        device["custom_fields"].update(payload.get("custom_fields", {}))
         self.patches.append((endpoint, payload))
         return self.device
 
@@ -123,6 +126,61 @@ class CredentialOnboardingTests(unittest.TestCase):
         self.service = CredentialOnboardingService(
             self.netbox, self.secrets, self.secrets
         )
+
+    def f5_request(self):
+        self.netbox.device.update({
+            "device_type": {"manufacturer": {"name": "F5", "slug": "f5"}},
+            "platform": {"id": 47, "slug": "f5-big-ip-tmos"},
+            "custom_fields": {
+                "atlas_collection_profile": "auto", "atlas_connection_id": "lab",
+                "profylaxia_checks": ["identity"], "profylaxia_enabled": True,
+                "oxidized_enabled": False, "monitoring_enabled": False,
+            },
+        })
+        self.netbox.platforms = [self.netbox.device["platform"]]
+        return CredentialOnboardingRequest(
+            device_ids=[7], platform="f5-big-ip-tmos", credential_profile="lab",
+            prophylaxis_enabled=True, prophylaxis_auth="ssh", profylaxia_checks=["identity"],
+            prophylaxis_ssh={"username": "fixture-user", "password": "fixture-password"},
+        )
+
+    def test_partial_apply_replan_recovers_without_second_secret_write(self):
+        body = self.f5_request()
+        preview = self.service.plan(body)
+        with patch.object(self.netbox, "patch", side_effect=NetBoxPatchError(400)):
+            with self.assertRaises(AtlasError) as failed:
+                _translate(lambda: self.service.apply(body, expected_plan=preview), operation_name="apply")
+        self.assertEqual(failed.exception.status_code, 422)
+        self.assertIn("NetBox returned HTTP 400", failed.exception.message)
+        self.assertIn("OpenBao confirmed 1", failed.exception.message)
+        self.assertNotIn("fixture", failed.exception.message)
+        updated = self.service.plan(body)
+        self.assertEqual([op["action"] for op in updated["operations"]], ["UNCHANGED", "UPDATE"])
+        self.assertNotEqual(_plan_hash(body, updated, "key"), _plan_hash(body, preview, "key"))
+        self.service.apply(body, expected_plan=updated)
+        self.assertEqual(self.netbox.patches[0][1], {"custom_fields": {"credential_profile": "lab"}})
+        self.assertEqual(self.netbox.device["custom_fields"]["atlas_connection_id"], "lab")
+        self.service.apply(body, expected_plan=self.service.plan(body))
+        self.assertEqual(len(self.netbox.patches), 1)
+        self.assertEqual(len(self.secrets.writes), 1)
+
+    def test_openbao_failure_does_not_assign_profile(self):
+        body = self.f5_request()
+        preview = self.service.plan(body)
+        with patch.object(self.secrets, "write_secret", side_effect=DependencyError("unavailable")):
+            with self.assertRaises(AtlasError) as failed:
+                _translate(lambda: self.service.apply(body, expected_plan=preview), operation_name="apply")
+        self.assertEqual(failed.exception.code, "credential_onboarding_openbao_write_failed")
+        self.assertNotIn("fixture", failed.exception.message)
+        self.assertFalse(self.netbox.patches)
+
+    def test_unconfirmed_netbox_update_is_not_reported_as_applied(self):
+        body = self.f5_request()
+        preview = self.service.plan(body)
+        with patch.object(self.netbox, "patch", return_value={}):
+            with self.assertRaises(AtlasError) as failed:
+                _translate(lambda: self.service.apply(body, expected_plan=preview), operation_name="apply")
+        self.assertEqual(failed.exception.code, "credential_onboarding_verify_failed")
 
     def test_plan_is_secret_free_and_creates_exact_purpose_leaf(self):
         result = self.service.plan(api_request())
@@ -215,7 +273,8 @@ class CredentialOnboardingTests(unittest.TestCase):
         self.assertEqual(self.secrets.writes[0][2], 0)
         self.assertEqual(self.netbox.posts[0][1]["ports"], [444])
         fields = self.netbox.patches[0][1]["custom_fields"]
-        self.assertEqual(fields["site_note"], "preserve")
+        self.assertNotIn("site_note", fields)
+        self.assertEqual(self.netbox.device["custom_fields"]["site_note"], "preserve")
         self.assertEqual(fields["credential_profile"], "forti-mt")
         self.assertTrue(fields["profylaxia_enabled"])
         self.assertFalse(fields["oxidized_enabled"])
@@ -320,7 +379,10 @@ class CredentialOnboardingTests(unittest.TestCase):
         self.assertEqual(
             [patch[1] for patch in self.netbox.patches],
             [
-                {"custom_fields": self.netbox.devices[7]["custom_fields"]},
+                {"custom_fields": {
+                    "credential_profile": "site-cisco", "profylaxia_enabled": True,
+                    "oxidized_enabled": False, "monitoring_enabled": False,
+                }},
                 {"custom_fields": self.netbox.devices[8]["custom_fields"]},
             ],
         )

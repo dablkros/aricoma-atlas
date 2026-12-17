@@ -9,6 +9,14 @@ from atlas.services.errors import DependencyError
 from atlas.services.openbao import OpenBaoService
 
 
+class NetBoxPatchError(DependencyError):
+    """Retain the HTTP status, never the upstream body or request payload."""
+
+    def __init__(self, status_code: int):
+        super().__init__("authentication_failed" if status_code in (401, 403) else "unavailable")
+        self.status_code = status_code
+
+
 class NetBoxService:
     def __init__(
         self,
@@ -111,10 +119,8 @@ class NetBoxService:
         except requests.RequestException:
             raise DependencyError("connection_failed") from None
 
-        if response.status_code in {401, 403}:
-            raise DependencyError("authentication_failed")
-        if response.status_code < 200 or response.status_code >= 300:
-            raise DependencyError("unavailable")
+        if not 200 <= response.status_code < 300:
+            raise NetBoxPatchError(response.status_code)
 
         try:
             data = response.json()

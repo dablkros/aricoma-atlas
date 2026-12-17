@@ -203,6 +203,7 @@ const elements = {
   credentialReplaceRow: document.querySelector("#credential-replace-row"),
   credentialClear: document.querySelector("#credential-clear"),
   credentialPlanButton: document.querySelector("#credential-plan"),
+  credentialError: document.querySelector("#credential-error"),
   credentialActivity: document.querySelector("#credential-activity"),
   credentialPlanResult: document.querySelector("#credential-plan-result"),
   credentialPlanStatus: document.querySelector("#credential-plan-status"),
@@ -602,7 +603,18 @@ function clearCredentialSecrets() {
   resetCredentialPlan();
 }
 
+function showCredentialError(message) {
+  resetCredentialPlan();
+  const alert = elements.credentialError;
+  alert.textContent = message;
+  alert.hidden = false;
+  alert.focus({ preventScroll: true });
+  alert.scrollIntoView({ block: "center" });
+}
+
 function resetCredentialPlan() {
+  elements.credentialError.hidden = true;
+  elements.credentialError.textContent = "";
   state.credentialPlan = null;
   elements.credentialPlanResult.hidden = true;
   elements.credentialApplyConfirm.checked = false;
@@ -923,6 +935,7 @@ function renderCredentialPlan(result) {
 
 function setCredentialBusy(busy) {
   state.credentialBusy = busy;
+  if (busy) elements.credentialError.hidden = true;
   elements.credentialActivity.hidden = !busy;
   elements.credentialPlanButton.disabled = busy;
   elements.credentialApply.disabled = busy || !elements.credentialApplyConfirm.checked;
@@ -932,19 +945,19 @@ function setCredentialBusy(busy) {
 async function planCredentials() {
   if (!requireOperatorToken()) return;
   if (!elements.credentialTenant.value) {
-    toast("Select a tenant for this credential batch.", "warning");
+    showCredentialError("Select a tenant for this credential batch.");
     return;
   }
   if (!selectedCredentialDevices().length) {
-    toast("Select at least one device.", "warning");
+    showCredentialError("Select at least one device.");
     return;
   }
   if (!elements.credentialPreservePlatforms.checked && !elements.credentialPlatform.value) {
-    toast("Select the platform for this device batch.", "warning");
+    showCredentialError("Select the platform for this device batch.");
     return;
   }
   if (!elements.credentialProfile.value.trim()) {
-    toast("Enter a shared credential profile.", "warning");
+    showCredentialError("Enter a shared credential profile.");
     return;
   }
   if (![
@@ -952,14 +965,14 @@ async function planCredentials() {
     elements.credentialOxidizedEnabled,
     elements.credentialMonitoringEnabled,
   ].some((input) => input.checked)) {
-    toast("Select at least one credential purpose to verify or store.", "warning");
+    showCredentialError("Select at least one credential purpose to verify or store.");
     return;
   }
   if (
     elements.credentialProphylaxisEnabled.checked
     && !selectedProfylaxiaChecks().length
   ) {
-    toast("Select Identity & inventory, Full collection, or both.", "warning");
+    showCredentialError("Select Identity & inventory, Full collection, or both.");
     return;
   }
   setCredentialBusy(true);
@@ -975,11 +988,7 @@ async function planCredentials() {
       result.apply_allowed ? "success" : "warning",
     );
   } catch (error) {
-    resetCredentialPlan();
-    const message = error.code === "credential_onboarding_dependency_authentication_failed"
-      ? "Atlas could not verify the OpenBao profile. Reconcile the credential-writer role, then retry."
-      : error.safeMessage || "Credential planning failed.";
-    toast(message, "error");
+    showCredentialError(error.safeMessage || "Credential planning failed.");
   } finally {
     setCredentialBusy(false);
   }
@@ -1005,11 +1014,7 @@ async function applyCredentials() {
       "success",
     );
   } catch (error) {
-    if (error.code === "credential_onboarding_plan_stale") resetCredentialPlan();
-    const message = error.code === "credential_onboarding_dependency_authentication_failed"
-      ? "Atlas could not access the credential profile. Reconcile the credential-writer role, then retry."
-      : error.safeMessage || "Credential onboarding apply failed.";
-    toast(message, "error");
+    showCredentialError(error.safeMessage || "Apply failed. Create a new dry-run plan.");
   } finally {
     setCredentialBusy(false);
   }
@@ -3066,10 +3071,8 @@ elements.inventoryStructureConfirm.addEventListener("change", () => {
     || !elements.inventoryStructureConfirm.checked;
 });
 elements.credentialOpen.addEventListener("click", openCredentialOnboarding);
-elements.credentialClose.addEventListener("click", () => {
-  clearCredentialSecrets();
-  elements.credentialDialog.close();
-});
+elements.credentialClose.addEventListener("click", () => elements.credentialDialog.close());
+elements.credentialDialog.addEventListener("close", clearCredentialSecrets);
 elements.credentialTenant.addEventListener("change", () => {
   state.credentialSelectedDeviceIds.clear();
   elements.credentialDeviceFilter.value = "";

@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
     <title>Aricoma Atlas — Operations</title>
-    <link rel="stylesheet" href="/static/styles.css?v=20261212-2">
+    <link rel="stylesheet" href="/static/styles.css?v=20261217-2">
     <script src="/static/auth-browser.js?v=20261213-1" defer></script>
     <link rel="stylesheet" href="/static/workstations.css">
     <script src="/static/workstations.js" defer></script>
-    <script src="/static/app.js?v=20261217-1" defer></script>
+    <script src="/static/app.js?v=20261217-2" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
@@ -626,6 +626,7 @@
           <button id="credential-clear" class="button button-secondary" type="button">Clear secrets</button>
           <button id="credential-plan" class="button button-primary" type="button">Create dry-run plan</button>
         </div>
+        <p id="credential-error" class="credential-error" role="alert" tabindex="-1" hidden></p>
         <div id="credential-activity" class="inventory-activity" role="status" aria-live="polite" hidden>
           <span class="monitoring-spinner" aria-hidden="true"></span>
           <div><strong>Processing credential plan</strong><p>Atlas is checking NetBox and OpenBao without exposing secret values.</p></div>

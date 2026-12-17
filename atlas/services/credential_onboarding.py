@@ -1,5 +1,6 @@
 """Plan and apply device credential onboarding without exposing secret values."""
 
+from contextlib import contextmanager
 from copy import deepcopy
 
 from atlas.api.schemas.credentials import CredentialOnboardingRequest
@@ -16,6 +17,23 @@ from atlas.services.errors import DependencyError
 
 class CredentialOnboardingInvalid(ValueError):
     pass
+
+
+class OnboardingDependencyError(DependencyError):
+    def __init__(self, exc, stage, device_id, writes):
+        super().__init__(exc.reason)
+        self.stage = stage
+        self.device_id = device_id
+        self.writes = writes
+        self.upstream_status = getattr(exc, "status_code", None)
+
+
+@contextmanager
+def _step(stage, writes, device_id=None):
+    try:
+        yield
+    except DependencyError as exc:
+        raise OnboardingDependencyError(exc, stage, device_id, writes) from None
 
 
 class CredentialOnboardingService:
@@ -421,6 +439,7 @@ class CredentialOnboardingService:
             for operation in preview["operations"]
             if operation.get("target") == "openbao"
         }
+        writes = 0
         for purpose, value in secret_values.items():
             operation = secret_operations.get(purpose)
             if not operation:
@@ -443,14 +462,20 @@ class CredentialOnboardingService:
                     "Credential state changed; create a new plan"
                 )
             if operation["action"] in {"CREATE", "UPDATE"}:
-                self.secret_writer.write_secret(
-                    operation["path"], value, cas=operation["version"]
-                )
+                with _step("openbao_write", writes):
+                    self.secret_writer.write_secret(
+                        operation["path"], value, cas=operation["version"]
+                    )
+                writes += 1
         platform = None
         if not body.preserve_device_platforms:
-            platform = self.netbox.get_all(
-                "/api/dcim/platforms/", params={"slug": body.platform}
-            )[0]
+            with _step("netbox_platform", writes):
+                matches = self.netbox.get_all(
+                    "/api/dcim/platforms/", params={"slug": body.platform}
+                )
+                if len(matches) != 1:
+                    raise DependencyError("invalid_response")
+                platform = matches[0]
         for device in devices:
             device_platform = (
                 (device.get("platform") or {}).get("slug")
@@ -495,13 +520,21 @@ class CredentialOnboardingService:
                     raise CredentialOnboardingInvalid(
                         "FortiOS API service state changed; create a new plan"
                     )
-            fields = deepcopy(device.get("custom_fields") or {})
-            fields = self._desired_fields(body, fields)
-            payload = {"custom_fields": fields}
-            if platform is not None:
+            # NetBox merges PATCH custom fields. Do not replay unrelated
+            # read-only values, or reassign a platform that already matches.
+            fields = device.get("custom_fields") or {}
+            desired = self._desired_fields(body, fields)
+            changes = {key: value for key, value in desired.items() if fields.get(key) != value}
+            payload = {"custom_fields": changes} if changes else {}
+            if platform is not None and (device.get("platform") or {}).get("id") != platform["id"]:
                 payload["platform"] = platform["id"]
-            self.netbox.patch(f"/api/dcim/devices/{device['id']}/", payload)
-        result = self.plan(body)
+            if payload:
+                with _step("netbox_device", writes, device["id"]):
+                    self.netbox.patch(f"/api/dcim/devices/{device['id']}/", payload)
+        with _step("verify", writes):
+            result = self.plan(body)
+            if any(op["action"] not in {"REUSE", "UNCHANGED"} for op in result["operations"]):
+                raise DependencyError("invalid_response")
         result["status"] = "APPLIED"
         return result
 
