@@ -12,6 +12,7 @@ from atlas.device_credentials import (
 )
 from atlas.platforms import load_platform_config
 from atlas.prophylaxis.platforms import ANSIBLE_PLATFORMS
+from atlas.prophylaxis.service import selected_check_values
 from atlas.services.errors import DependencyError
 
 
@@ -334,7 +335,16 @@ class CredentialOnboardingService:
             if body.monitoring_enabled:
                 desired["monitoring_enabled"] = True
         if body.profylaxia_checks is not None:
-            desired["profylaxia_checks"] = list(body.profylaxia_checks)
+            # NetBox 4.7 returns labeled choices, while PATCH expects strings.
+            # Preserve the read representation when the same modes are selected.
+            current = fields.get("profylaxia_checks")
+            requested = body.profylaxia_checks
+            if (
+                not isinstance(current, list)
+                or len(current) != len(requested)
+                or selected_check_values(current) != set(requested)
+            ):
+                desired["profylaxia_checks"] = list(requested)
         return desired
 
     def plan(self, body: CredentialOnboardingRequest) -> dict:

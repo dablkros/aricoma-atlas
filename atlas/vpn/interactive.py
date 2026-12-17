@@ -150,6 +150,34 @@ class LocalCollector(VPNAnsibleBackend):
         return post(self.grant.folder / "collector/http", json)
 
 
+# Treat the disposable collector as a separate trust boundary. No upstream
+# diagnostic text or arbitrary codes may enter backend logs or reports.
+_COLLECTOR_ERRORS = frozenset({
+    "execution_failed", "unsupported_platform", "ansible_execution_failed",
+    "ansible_content_error", "host_key_unknown", "host_key_mismatch",
+    "connection_timeout", "authentication_failed", "connection_failed",
+    "ssh_negotiation_failed", "parse_failed",
+})
+
+
+def _collector_failure(response):
+    if response.status == 422:
+        return "collector_invalid_request"
+    if response.status != 502:
+        return "vpn_collection_failed"
+    try:
+        payload = response.read(1025)
+        if len(payload) <= 1024:
+            data = json.loads(payload)
+            error = data.get("error") if isinstance(data, dict) else None
+            code = error.get("code") if isinstance(error, dict) else None
+            if isinstance(code, str) and code in _COLLECTOR_ERRORS:
+                return code
+    except (ValueError, RecursionError, http.client.HTTPException, OSError):
+        pass
+    return "vpn_collection_failed"
+
+
 def post(path, body):
     conn = http.client.HTTPConnection("localhost")
     conn.sock = socket.socket(socket.AF_UNIX)
@@ -159,7 +187,7 @@ def post(path, body):
         conn.request("POST", "/execute", json.dumps(body), {"Content-Type": "application/json"})
         response = conn.getresponse()
         if response.status != 200:
-            raise VPNProphylaxisError("vpn_collection_failed")
+            raise VPNProphylaxisError(_collector_failure(response))
         return json.load(response)
     finally:
         conn.close()

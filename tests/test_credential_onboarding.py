@@ -144,6 +144,57 @@ class CredentialOnboardingTests(unittest.TestCase):
             prophylaxis_ssh={"username": "fixture-user", "password": "fixture-password"},
         )
 
+    def test_netbox_47_verifies_f5_and_reuse_without_rewriting(self):
+        body = self.f5_request()
+        fields = self.netbox.device["custom_fields"]
+        fields["profylaxia_checks"] = [{"value": "identity", "label": "Identity & inventory"}]
+        fields["atlas_collection_profile"] = {"value": "auto", "label": "Automatic"}
+        original_patch = self.netbox.patch
+
+        def netbox_patch(endpoint, payload):
+            result = original_patch(endpoint, payload)
+            # NetBox 4.7 returns labeled choices even when PATCH sent strings.
+            fields["profylaxia_checks"] = [{"value": "identity", "label": "Identity & inventory"}]
+            return result
+
+        with patch.object(self.netbox, "patch", side_effect=netbox_patch):
+            result = self.service.apply(body, expected_plan=self.service.plan(body))
+        self.assertEqual(result["status"], "APPLIED")
+        self.assertEqual([op["action"] for op in result["operations"]], ["UNCHANGED", "UNCHANGED"])
+        self.assertEqual(self.netbox.patches[0][1], {"custom_fields": {"credential_profile": "lab"}})
+        reuse = body.model_copy(update={"credential_mode": "reuse", "prophylaxis_ssh": None})
+        with patch.object(self.secrets, "read_secret_with_metadata", side_effect=AssertionError):
+            preview = self.service.plan(reuse)
+            self.assertEqual([op["action"] for op in preview["operations"]], ["REUSE", "UNCHANGED"])
+            self.service.apply(reuse, expected_plan=preview)
+        self.assertEqual(len(self.secrets.writes), 1)
+        self.assertEqual(len(self.netbox.patches), 1)
+
+    def test_netbox_checks_compare_values_independently_of_order_and_labels(self):
+        body = self.f5_request()
+        fields = self.netbox.device["custom_fields"]
+        fields.update(credential_profile="lab", profylaxia_checks=[
+            {"value": "full_collection", "label": "Full collection"},
+            {"value": "identity", "label": "Identity & inventory"},
+        ])
+        both = body.model_copy(update={"profylaxia_checks": ["identity", "full_collection"]})
+        self.assertEqual(self.service.plan(both)["operations"][-1]["action"], "UNCHANGED")
+        self.assertEqual(self.service.plan(body)["operations"][-1]["action"], "UPDATE")
+        self.service.apply(body, expected_plan=self.service.plan(body))
+        self.assertEqual(self.netbox.patches[0][1], {"custom_fields": {"profylaxia_checks": ["identity"]}})
+
+    def test_unconfirmed_check_value_keeps_verification_failure(self):
+        body = self.f5_request()
+        fields = self.netbox.device["custom_fields"]
+        fields.update(credential_profile="lab", profylaxia_checks=[
+            {"value": "full_collection", "label": "Identity & inventory"},
+        ])
+        with patch.object(self.netbox, "patch", return_value={}):
+            with self.assertRaises(AtlasError) as failed:
+                _translate(lambda: self.service.apply(body, expected_plan=self.service.plan(body)),
+                           operation_name="apply")
+        self.assertEqual(failed.exception.code, "credential_onboarding_verify_failed")
+
     def test_partial_apply_replan_recovers_without_second_secret_write(self):
         body = self.f5_request()
         preview = self.service.plan(body)
