@@ -1,5 +1,6 @@
 """HTTP boundary for explicit Profylaxia checks and local history."""
 
+import json
 from typing import Annotated
 from uuid import UUID
 
@@ -363,7 +364,11 @@ def prophylaxis_report_download(
         except (KeyError, TypeError, ValueError, AttributeError):
             raise AtlasError(500, "prophylaxis_run_store_unavailable", "The report is unavailable") from None
         headers["Content-Disposition"] = f'attachment; filename="{artifact}"'
-        return JSONResponse(payload, headers=headers)
+        return Response(
+            content=json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+            media_type="application/json",
+            headers=headers,
+        )
     try:
         store = request.app.state.dependencies.prophylaxis_runs.store
         path = store.site_report_path(run_id, artifact, f5=True)

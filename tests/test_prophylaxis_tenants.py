@@ -78,6 +78,7 @@ class TenantRunTests(unittest.TestCase):
         self.assertTrue(artifact.endswith(".json"))
         self.assertIn("no-store", response.headers["cache-control"])
         payload = response.json()
+        self.assertEqual(response.text, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
         self.assertEqual(set(payload), {"schema_version", "run_id", "collected_at", "tenant", "site", "devices"})
         self.assertEqual(payload["tenant"], "Lab 9")
         self.assertEqual(payload, self.client.get(url + "?f5=true", headers=self.headers).json())
