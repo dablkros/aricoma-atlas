@@ -130,6 +130,31 @@ class F5Tests(unittest.TestCase):
             self.assertEqual(records[-1]["stdout"], "ok")
             client.connect.assert_called_once()
 
+    def test_auth_diagnostics(self):
+        for exc, expected in (
+            (paramiko.AuthenticationException("Authentication timeout."), "ssh_auth_timeout"),
+            (paramiko.AuthenticationException("Authentication failed: transport shut down or saw EOF"),
+             "ssh_auth_interrupted"),
+            (paramiko.BadAuthenticationType("fixture", ["publickey"]), "ssh_auth_method_unsupported"),
+            (paramiko.ssh_exception.PartialAuthentication(["password"]), "ssh_auth_incomplete"),
+            (paramiko.AuthenticationException("fixture-secret"), "authentication_failed"),
+        ):
+            code = tmsh.auth_error_code(exc)
+            self.assertEqual(code, expected)
+            result = {"msg": "authentication failed", "atlas_error_code": code}
+            self.assertEqual(_failure_from_event({"event_data": {"res": result}}).code, expected)
+        for invalid in ("fixture-secret", []):
+            result = {"msg": "authentication failed", "atlas_error_code": invalid}
+            self.assertEqual(_failure_from_event({"event_data": {"res": result}}).code, "authentication_failed")
+
+    def test_partial_auth_never_opens_channel(self):
+        with patch("paramiko.SSHClient") as factory:
+            transport = factory.return_value.__enter__.return_value.get_transport.return_value
+            transport.is_authenticated.return_value = False
+            with self.assertRaises(paramiko.ssh_exception.PartialAuthentication):
+                tmsh.collect(self.params)
+            transport.open_session.assert_not_called()
+
     def test_auth_failure_and_cleanup(self):
         with patch("paramiko.SSHClient") as factory:
             client = factory.return_value.__enter__.return_value
@@ -196,6 +221,7 @@ class F5Tests(unittest.TestCase):
             bao.get_device_credentials.assert_called_once_with(
                 "f5", "lab", authentication="ssh", purpose="prophylaxis",
             )
+            self.assertIn("Raw collection artifacts:", store.text_report_path(run.run_id).read_text())
             reports = completed.raw_reports
             path = store.site_report_path(run.run_id, reports[0].artifact, f5=True)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)

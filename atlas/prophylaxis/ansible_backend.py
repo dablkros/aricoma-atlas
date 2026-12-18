@@ -17,6 +17,7 @@ from atlas.prophylaxis.errors import (
     ConnectionTimeoutError,
     HostKeyMismatchError,
     HostKeyUnknownError,
+    SSH_AUTH_ERRORS,
     SSHNegotiationFailedError,
 )
 from atlas.prophylaxis.models import CheckId, CollectorId, RawCollectorResult
@@ -47,6 +48,9 @@ def _failure_result(event: dict | None) -> dict:
 
 def _failure_from_event(event: dict | None):
     result = _failure_result(event)
+    code = result.get("atlas_error_code")
+    if isinstance(code, str) and code in SSH_AUTH_ERRORS:
+        return SSH_AUTH_ERRORS[code]()
     message = " ".join(
         str(result.get(key, "")) for key in ("msg", "exception", "stderr")
     ).lower()

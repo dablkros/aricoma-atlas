@@ -10,7 +10,7 @@ Implementačný protokol k 16. 12. 2026. Východisko je lokálny checkout `feat/
 - [Backend](../../atlas/prophylaxis/ansible_backend.py) spúšťa Ansible Runner, playbook `automation/playbooks/run_check.yml` a rolu `atlas_check`. Cisco a Aruba používajú aj network_cli, FortiOS má HTTPAPI a lokálny SSH modul, Gaia používa lokálny Clish modul. F5 preberá lokálny spôsob spustenia a chránený súbor výsledku z FortiOS. Zariadenie nepotrebuje Python, Bash, sudo ani PTY.
 - Statický VPN kolektor v zdieľanom sieťovom priestore workera používa rovnaký backend cez [collector_app.py](../../atlas/vpn/collector_app.py). Deploy sprístupní existujúci súbor známych kľúčov iba na čítanie. F5 vždy vyžaduje overenie kľúča. Neznámy alebo zmenený kľúč zastaví spojenie.
 - [Modul](../../automation/library/atlas_f5_tmsh.py) otvorí jeden SSH transport, pre každý príkaz nový kanál, číta stdout aj stderr, kontroluje EOF a exit status. Po chybe pokračuje, ak je transport aktívny. Žiadny automatický reconnect, telnet ani zmena nastavení BIG-IP.
-- [Ukladanie](../../atlas/prophylaxis/run_store.py) zachová interný podklad pre UI v `sites/`. Vedľa neho vznikne [export](../../atlas/prophylaxis/f5_raw.py) v `raw_cli/` podľa dodanej vzorky `atlas_schema 3.json`, vždy len pre F5 daného tenantu a lokality. Prístup vyžaduje rovnakú autorizáciu ako pôvodné stiahnutie. Export neobsahuje parserové polia. Staršie kolektory sa nemenia na nový formát.
+- [Ukladanie](../../atlas/prophylaxis/run_store.py) zachová interný podklad pre UI v `sites/`. Vedľa neho vznikne [export](../../atlas/prophylaxis/raw_export.py) v `raw_cli/` podľa dodanej vzorky `atlas_schema 3.json`, vždy len pre F5 daného tenantu a lokality. Prístup vyžaduje rovnakú autorizáciu ako pôvodné stiahnutie. Export neobsahuje parserové polia. Staršie kolektory sa nemenia na nový formát.
 
 ## Voľba transportu a dôkazy
 
@@ -99,7 +99,7 @@ echo "$out/f5.json"
 jq '.devices[] | {hostname,collection_stats,commands:[.collection_output[] | del(.raw_cli)]}' "$out/f5.json"
 ```
 
-Súbor je aj v `.runtime/prophylaxis/runs/<run_id>/raw_cli/<artifact>`. Bez parametra `?f5=true` stiahneš interný report. Lokalita bez F5 exportu vráti pre tento parameter 404. Na kontrolu fázy C použi nasledujúce príkazy.
+Súbor je aj v `.runtime/prophylaxis/runs/<run_id>/raw_cli/<artifact>`. Bez parametra `?f5=true` stiahneš cez **Download JSON** export Atlas 1.0 so všetkými zariadeniami lokality aj pri starších behoch. Vytvára sa pri stiahnutí z interného reportu. **Download text report** ponecháva textový súhrn behu. Pre Cisco SMB používame označenia zo vzorky `SW`, `cisco_smb` a `s350`. Ak interný report neumožňuje určiť typ zariadenia, export uvádza `unknown`. Lokalita bez F5 exportu vráti pre tento parameter 404. Na kontrolu fázy C použi nasledujúce príkazy.
 
 ```bash
 jq -e '.schema_version == "1.0" and (.devices|length > 0) and all(.devices[];
@@ -121,3 +121,17 @@ Porovnaj celý zoznam a posledný objekt s manuálnym výstupom rovnakého použ
 - Predvolený limit je 1 048 576 bajtov na príkaz. Pri prekročení, stránkovaní alebo neúplnom EOF sa neúplný text zahodí a export má `truncated=true`. Pri timeoute sa text zahodí a stav je `timeout`. Limit na stiahnutie súboru je 64 MiB. Dve uložené reprezentácie zväčšujú spotrebu disku.
 - Predvolené timeouty SSH sú 10 s na spojenie a 120 s na príkaz. Runner pre raw používa najmenej 900 s na úlohu, štandardný VPN klient predvolene čaká 330 s. Dlhý beh môže skončiť skôr na VPN klientovi. Dynamický Check Point SNX kolektor číta iba [overené SSH kľúče daného tenanta](../checkpoint-snx.md#f5-collector-host-keys). Bez kľúčov F5 spojenie odmietne. Pri zlyhaní VPN pred začatím zberu môže vzniknúť len chyba behu bez F5 súboru.
 - Nevykonalo sa nasadenie, zákaznícky test, zmena BIG-IP, migrácia iných výrobcov ani rozšírenie diagnostického balíka.
+
+## Diagnostika SSH prihlásenia
+
+**Fakt, vysoká istota pre lokálny simulátor.** Modul používa [Paramiko 4.0.0](https://github.com/paramiko/paramiko/blob/4.0.0/paramiko/auth_handler.py#L236-L265). Pri aktualizácii knižnice over aj presné texty výnimiek pre timeout a prerušenie. Atlas prenáša iba známe kódy.
+
+| Kód | Význam |
+| --- | --- |
+| `ssh_auth_timeout` | Vypršal čas na overenie používateľa. |
+| `ssh_auth_interrupted` | Transport sa počas overovania zatvoril alebo nastal EOF. |
+| `ssh_auth_method_unsupported` | Server nepovolil použitú metódu overenia. |
+| `ssh_auth_incomplete` | SSH spojenie ostalo aktívne bez úplného overenia. Príkazy sa nespustili. |
+| `authentication_failed` | Server odmietol prihlásenie alebo príčinu nebolo možné rozlíšiť. Samotný kód nepotvrdzuje nesprávne heslo. |
+
+Pred ďalším pokusom porovnaj čas behu s auditom F5 alebo AAA. V onboardingu vyber rovnaký profil, zariadenie a účel Prophylaxia. V režime **Store or update credentials in OpenBao** nechaj **Replace** vypnuté a vytvor iba dry-run s overenými údajmi. V riadku OpenBao znamená `UNCHANGED` zhodu celého záznamu, `CONFLICT` s dôvodom `credential_exists_and_differs` rozdiel aspoň jedného poľa. Režim `REUSE` hodnoty neporovnáva. Plán neaplikuj.

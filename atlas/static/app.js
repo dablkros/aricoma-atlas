@@ -2963,6 +2963,8 @@ async function loadReportDevice() {
 }
 
 async function loadReportSummary() {
+  elements.prophylaxisExplorerJson.download = "";
+  elements.prophylaxisExplorerText.download = "";
   const artifact = elements.prophylaxisExplorerReport.value;
   if (!artifact) return;
   setReportExplorerBusy(true);
@@ -2977,6 +2979,8 @@ async function loadReportSummary() {
     elements.prophylaxisExplorerDevice.replaceChildren(...summary.devices.map((device) => new Option(
       `${device.hostname} · ${device.platform || "unknown platform"}`, device.netbox_id,
     )));
+    elements.prophylaxisExplorerJson.download = artifact;
+    elements.prophylaxisExplorerText.download = `${runId}.txt`;
     elements.prophylaxisExplorerJson.href = `/api/prophylaxis/runs/${runId}/reports/${encodeURIComponent(artifact)}/download`;
     elements.prophylaxisExplorerText.href = `/api/prophylaxis/runs/${runId}/report.txt`;
   } catch (error) {
@@ -3022,13 +3026,17 @@ async function openReportExplorer() {
 async function downloadProtectedReport(event) {
   event.preventDefault();
   try {
-    const response = await fetch(event.currentTarget.href, { headers: prophylaxisHeaders() });
-    if (!response.ok) throw new Error("download_failed");
+    const target = event.currentTarget;
+    const json = target === elements.prophylaxisExplorerJson;
+    const filename = target.download;
+    if (!filename || !filename.endsWith(json ? ".json" : ".txt")) throw new Error("download_failed");
+    const response = await fetch(target.href, { headers: prophylaxisHeaders() });
+    const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+    if (!response.ok || type !== (json ? "application/json" : "text/plain")) throw new Error("download_failed");
     const url = URL.createObjectURL(await response.blob());
     const link = document.createElement("a");
     link.href = url;
-    link.download = event.currentTarget === elements.prophylaxisExplorerJson
-      ? elements.prophylaxisExplorerReport.value : `${elements.prophylaxisExplorerRun.value}.txt`;
+    link.download = filename;
     link.click(); URL.revokeObjectURL(url);
   } catch (_) { toast("The protected report could not be downloaded.", "error"); }
 }

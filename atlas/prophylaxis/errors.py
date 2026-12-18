@@ -91,6 +91,30 @@ class AuthenticationFailedError(ProphylaxisExecutionError):
     code = "authentication_failed"
 
 
+class SSHAuthTimeoutError(AuthenticationFailedError):
+    code = "ssh_auth_timeout"
+
+
+class SSHAuthInterruptedError(AuthenticationFailedError):
+    code = "ssh_auth_interrupted"
+
+
+class SSHAuthMethodUnsupportedError(AuthenticationFailedError):
+    code = "ssh_auth_method_unsupported"
+
+
+class SSHAuthIncompleteError(AuthenticationFailedError):
+    code = "ssh_auth_incomplete"
+
+
+SSH_AUTH_ERRORS = {
+    error.code: error for error in (
+        SSHAuthTimeoutError, SSHAuthInterruptedError,
+        SSHAuthMethodUnsupportedError, SSHAuthIncompleteError,
+    )
+}
+
+
 class ConnectionFailedError(ProphylaxisExecutionError):
     code = "connection_failed"
 
@@ -126,6 +150,7 @@ __all__ = [
     "ParseFailedError",
     "ProphylaxisExecutionError",
     "ProphylaxisDisabledError",
+    "SSH_AUTH_ERRORS",
     "SSHNegotiationFailedError",
     "UnsupportedPlatformError",
 ]

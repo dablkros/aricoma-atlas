@@ -1,0 +1,98 @@
+"""Site export using the supplied Atlas 1.0 raw CLI envelope."""
+
+from datetime import datetime, timezone
+
+from atlas.prophylaxis.platforms import ANSIBLE_PLATFORMS, FORTIOS_SSH_PROFILE
+from automation.library.atlas_f5_tmsh import PACKS, PLATFORM
+
+
+def _utc(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(
+        timezone.utc
+    ).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _metadata(device):
+    platform = device["platform"]
+    if platform == PLATFORM:
+        return "load-balancer", platform, "f5_bigip"
+    if platform in {"cisco-cbs", "cisco-cbs250-350", "cisco-catalyst-1200", "cisco-catalyst-1300"}:
+        return "SW", "cisco_smb", "s350"
+    if platform == "fortios":
+        return "firewall", platform, FORTIOS_SSH_PROFILE.module_family
+    profile = ANSIBLE_PLATFORMS.get(platform)
+    kind = {"checkpoint-gaia": "firewall", "cisco-asa": "firewall", "cisco-nxos": "SW"}
+    driver = (profile.ansible_network_os or profile.module_family) if profile else "unknown"
+    return kind.get(platform, "unknown"), platform, driver
+
+
+def _device(report):
+    device = report["device"]
+    kind, platform, driver = _metadata(device)
+    results = list(report["outputs"].values()) + list(report["ignored_commands"])
+    if platform == PLATFORM:
+        # Keep the original F5 order and account for unexecuted commands.
+        by_command = {item["command"]: item for item in results}
+        commands = PACKS[report["mode"]]
+        if by_command:
+            # Historical runs may have used a different command pack.
+            results = [by_command.pop(cmd) for cmd in commands if cmd in by_command]
+            results.extend(by_command.values())
+        else:
+            results = [{"command": cmd} for cmd in commands]
+    else:
+        results.sort(key=lambda item: item["started_at"])
+    output = []
+    for item in results:
+        command = item["command"]
+        status = item.get("status", "error")
+        reason = item.get("reason_code") or report["connection"].get("reason_code")
+        incomplete = item.get("truncated", False) or reason in {
+            "output_limit_exceeded", "interactive_pagination", "incomplete_output",
+        }
+        attempted = "started_at" in item and reason != "not_executed"
+        output.append({
+            "command": command,
+            "status": status,
+            "duration_ms": item.get("duration_ms", 0),
+            "timestamp_start": _utc(item["started_at"]) if attempted else None,
+            "timestamp_end": _utc(item["finished_at"]) if attempted else None,
+            "truncated": incomplete,
+            "raw_cli": item.get("stdout"),
+            "error": None if status == "success" else reason or status,
+        })
+    successful = sum(item["status"] == "success" for item in output)
+    failed = len(output) - successful
+    if not output and report["collection"]["status"] == "failed":
+        # A connection failure can leave no command records in older reports.
+        failed = report["collection"]["total_commands"]
+    return {
+        "hostname": device["hostname"],
+        "ip_address": device["management_ip"],
+        "device_type": kind,
+        "vendor": device.get("manufacturer") or ("F5" if platform == PLATFORM else "unknown"),
+        "model": device.get("device_type"),
+        "platform": platform,
+        "driver": driver,
+        "collection_stats": {
+            "status": "completed" if not failed else "partial" if successful else "failed",
+            "successful": successful,
+            "failed": failed,
+        },
+        "collection_output": output,
+    }
+
+
+def site_export(site, *, f5_only=False):
+    devices = [_device(report) for report in site["devices"]
+               if not f5_only or report["device"].get("platform") == PLATFORM]
+    if f5_only and not devices:
+        return None
+    return {
+        "schema_version": "1.0",
+        "run_id": site["run_id"],
+        "collected_at": _utc(site["generated_at"]),
+        "tenant": site["tenant"]["name"],
+        "site": site["site"]["name"],
+        "devices": devices,
+    }

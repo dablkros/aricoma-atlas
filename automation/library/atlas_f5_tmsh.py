@@ -137,6 +137,11 @@ def collect(p):
             auth_timeout=timeout, banner_timeout=timeout,
         )
         transport = client.get_transport()
+        if transport is None or not transport.is_active():
+            raise EOFError()
+        if not transport.is_authenticated():
+            # SSHClient.connect may return after partial password authentication.
+            raise paramiko.ssh_exception.PartialAuthentication([])
         records = []
         for command in PACKS[p["mode"]]:
             if not transport.is_active():
@@ -144,6 +149,21 @@ def collect(p):
             records.append(execute(transport, command, p["command_timeout"],
                                    p["max_bytes"], (p["password"], p["username"])))
         return records
+
+
+def auth_error_code(exc):
+    import paramiko
+
+    if isinstance(exc, paramiko.BadAuthenticationType):
+        return "ssh_auth_method_unsupported"
+    if isinstance(exc, paramiko.ssh_exception.PartialAuthentication):
+        return "ssh_auth_incomplete"
+    # Paramiko 4.0 AuthHandler.wait_for_response uses the same exception
+    # class for these conditions. Never forward arbitrary exception text.
+    return {
+        "Authentication timeout.": "ssh_auth_timeout",
+        "Authentication failed: transport shut down or saw EOF": "ssh_auth_interrupted",
+    }.get(str(exc), "authentication_failed")
 
 
 def main():
@@ -165,8 +185,8 @@ def main():
         records = collect(module.params)
     except paramiko.BadHostKeyException:
         module.fail_json(msg="bad host key")
-    except paramiko.AuthenticationException:
-        module.fail_json(msg="authentication failed")
+    except paramiko.AuthenticationException as exc:
+        module.fail_json(msg="authentication failed", atlas_error_code=auth_error_code(exc))
     except TimeoutError:
         module.fail_json(msg="connection timeout")
     except (ValueError, paramiko.SSHException) as exc:

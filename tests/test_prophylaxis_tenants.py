@@ -64,6 +64,52 @@ class TenantRunTests(unittest.TestCase):
         run_id = response.json()["run_id"]
         return self.client.get(f"/api/prophylaxis/runs/{run_id}", headers=self.headers).json()
 
+    def test_download_site_json_and_separate_text(self):
+        run = self.launch("tenants/9/runs")
+        artifact = run["raw_reports"][0]["artifact"]
+        root = f"/api/prophylaxis/runs/{run['run_id']}"
+        url = f"{root}/reports/{artifact}/download"
+        self.assertEqual(self.client.get(url).status_code, 401)
+        self.assertEqual(self.client.get(url.replace(artifact, "other.json"), headers=self.headers).status_code, 404)
+        response = self.client.get(url, headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "application/json")
+        self.assertEqual(response.headers["content-disposition"], f'attachment; filename="{artifact}"')
+        self.assertTrue(artifact.endswith(".json"))
+        self.assertIn("no-store", response.headers["cache-control"])
+        payload = response.json()
+        self.assertEqual(set(payload), {"schema_version", "run_id", "collected_at", "tenant", "site", "devices"})
+        self.assertEqual(payload["tenant"], "Lab 9")
+        self.assertEqual(payload, self.client.get(url + "?f5=true", headers=self.headers).json())
+        self.assertEqual(payload["devices"][0]["collection_output"][0]["raw_cli"], "ok")
+        self.assertNotIn("credential_profile", response.text)
+        text = self.client.get(root + "/report.txt", headers=self.headers)
+        self.assertTrue(text.headers["content-type"].startswith("text/plain"))
+        self.assertIn(".txt", text.headers["content-disposition"])
+
+    def test_historical_mixed_site_keeps_all_devices(self):
+        run = self.launch("tenants/9/runs")
+        artifact = run["raw_reports"][0]["artifact"]
+        path = Path(run["report_path"]).parent / "sites" / artifact
+        site = json.loads(path.read_text())
+        switch = site["devices"][1]
+        switch["device"].update(platform="cisco-cbs250-350", manufacturer="Cisco", device_type="CBS350")
+        item = next(iter(switch["outputs"].values()))
+        switch["outputs"] = {"show version": dict(item, command="show version", stdout="a\nb")}
+        switch["ignored_commands"] = [dict(item, command="show system", status="timeout",
+                                          stdout=None, reason_code="command_timeout")]
+        path.write_text(json.dumps(site))
+        url = f"/api/prophylaxis/runs/{run['run_id']}/reports/{artifact}/download"
+        f5, cisco = self.client.get(url, headers=self.headers).json()["devices"]
+        self.assertEqual(f5["driver"], "f5_bigip")
+        self.assertEqual((cisco["device_type"], cisco["platform"], cisco["driver"]), ("SW", "cisco_smb", "s350"))
+        self.assertEqual(cisco["collection_stats"], {"status": "partial", "successful": 1, "failed": 1})
+        ok, timeout = cisco["collection_output"]
+        self.assertEqual(ok["raw_cli"], "a\nb")
+        self.assertIsNone(timeout["raw_cli"])
+        self.assertEqual(timeout["error"], "command_timeout")
+        self.assertEqual(json.loads(path.read_text()), site)
+
     def test_options_are_authorized_counted_and_minimal(self):
         url = "/api/prophylaxis/tenants"
         self.assertEqual(self.client.get(url).status_code, 401)

@@ -548,7 +548,7 @@ class FileRunStore:
         if run.error:
             lines.extend(("", f"Run error: {run.error}"))
         if run.raw_reports:
-            lines.extend(("", "Cisco raw collection artifacts:"))
+            lines.extend(("", "Raw collection artifacts:"))
             for report in run.raw_reports:
                 lines.append(
                     f"- {report.tenant}/{report.site}: {report.artifact} "

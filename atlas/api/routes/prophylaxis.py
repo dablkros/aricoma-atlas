@@ -4,12 +4,13 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from atlas.api.errors import AtlasError
 from atlas.api.operator_auth import require_operator
 from atlas.api.schemas.prophylaxis import ProphylaxisDeviceResponse
 from atlas.prophylaxis.models import StoredCPUCheckResult
+from atlas.prophylaxis.raw_export import site_export
 from atlas.prophylaxis.run_models import ProphylaxisRun
 from atlas.prophylaxis.run_store import RunNotFoundError, RunStoreError
 from atlas.prophylaxis.store import ResultStoreError
@@ -346,21 +347,31 @@ def prophylaxis_report_command(
 
 @router.get(
     "/runs/{run_id}/reports/{artifact}/download",
-    response_class=FileResponse,
+    response_class=JSONResponse,
     dependencies=[Depends(run_authorized)],
-    summary="Download a complete authorized JSON report",
+    summary="Download Atlas 1.0 raw CLI JSON for a site",
 )
 def prophylaxis_report_download(
     run_id: UUID, artifact: str, request: Request, f5: bool = False,
-) -> FileResponse:
+) -> Response:
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if not f5:
+        # Read through the same ownership, path and size checks as the explorer.
+        site = _report(request, run_id, artifact)
+        try:
+            payload = site_export(site)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise AtlasError(500, "prophylaxis_run_store_unavailable", "The report is unavailable") from None
+        headers["Content-Disposition"] = f'attachment; filename="{artifact}"'
+        return JSONResponse(payload, headers=headers)
     try:
         store = request.app.state.dependencies.prophylaxis_runs.store
-        path = store.site_report_path(run_id, artifact, f5=f5)
+        path = store.site_report_path(run_id, artifact, f5=True)
     except RunNotFoundError:
         raise AtlasError(404, "prophylaxis_report_not_found", "The report does not exist") from None
     except RunStoreError:
         raise AtlasError(500, "prophylaxis_run_store_unavailable", "The report is unavailable") from None
-    return FileResponse(path, media_type="application/json", filename=artifact, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    return FileResponse(path, media_type="application/json", filename=artifact, headers=headers)
 
 
 @router.get(
