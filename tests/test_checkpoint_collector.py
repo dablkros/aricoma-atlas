@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
-from atlas.prophylaxis.errors import AuthenticationFailedError, HostKeyUnknownError, SSH_AUTH_ERRORS
+from atlas.prophylaxis.errors import AuthenticationFailedError, HostKeyUnknownError, NxosResultStorageError, SSH_AUTH_ERRORS
 from atlas.vpn import collector_app, interactive
 
 
@@ -45,7 +45,7 @@ class CheckpointCollectorTests(unittest.TestCase):
             "check_id": "device_facts", "raw_mode": "identity",
             "credentials": {"password": "fixture-password", "username": "fixture-user"},
         }
-        errors = (HostKeyUnknownError, AuthenticationFailedError, *SSH_AUTH_ERRORS.values())
+        errors = (HostKeyUnknownError, AuthenticationFailedError, NxosResultStorageError, *SSH_AUTH_ERRORS.values())
         for error in errors:
             exc = error()
             with patch.object(collector_app.backend, "execute", side_effect=exc):

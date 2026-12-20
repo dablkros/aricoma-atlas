@@ -17,6 +17,7 @@ from atlas.prophylaxis.errors import (
     ConnectionTimeoutError,
     HostKeyMismatchError,
     HostKeyUnknownError,
+    NxosResultStorageError,
     SSH_AUTH_ERRORS,
     SSHNegotiationFailedError,
 )
@@ -540,6 +541,11 @@ class AnsibleBackend:
 
             if getattr(result, "status", None) != "successful" or getattr(result, "rc", 1) != 0:
                 failure = _failure_from_event(captured_failure)
+                # A delegated copy can report localhost as UNREACHABLE even
+                # after all switch commands succeeded. Never retry SSH for it.
+                task = (captured_failure or {}).get("event_data", {}).get("task", "")
+                if nxos and str(task).endswith("Save NX-OS output on the controller outside Runner events"):
+                    failure = NxosResultStorageError()
                 logger.warning(
                     "ansible_execution_failed",
                     extra={
@@ -626,12 +632,14 @@ class AnsibleBackend:
                         **captured_result,
                         "data": protected_data,
                     }
-                except (OSError, ValueError, json.JSONDecodeError):
+                except (OSError, ValueError, AnsibleExecutionError):
+                    if nxos:
+                        raise NxosResultStorageError() from None
                     raise AnsibleExecutionError() from None
             if nxos:
                 records = protected_data.get("commands")
                 if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
-                    raise AnsibleExecutionError()
+                    raise NxosResultStorageError()
                 if records and all(item.get("message") and not item.get("stdout") for item in records):
                     failure = _failure_from_event({"event_data": {"res": {"msg": records[0]["message"]}}})
                     if isinstance(failure, (AuthenticationFailedError, HostKeyUnknownError,

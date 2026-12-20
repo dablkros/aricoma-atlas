@@ -12,7 +12,7 @@ from atlas.vpn import collector_app
 from atlas.prophylaxis.cisco_raw import (
     CISCO_COMMAND_REGISTRY, NXOS_BASE, NXOS_LOG, cisco_raw_commands,
 )
-from atlas.prophylaxis.errors import AuthenticationFailedError, ConnectionFailedError
+from atlas.prophylaxis.errors import AuthenticationFailedError, ConnectionFailedError, NxosResultStorageError
 from atlas.prophylaxis.models import CheckId, CollectorId, RawCollectorResult
 from atlas.prophylaxis.platforms import AnsiblePlatformRegistry
 import test_ansible_backend as backend
@@ -105,6 +105,25 @@ class NxosTransportTests(unittest.TestCase):
         tasks = backend.yaml.safe_load((backend.ROOT / "automation/playbooks/run_check.yml").read_text())
         self.assertEqual(tasks[0]["post_tasks"][-1]["ansible.builtin.meta"], "reset_connection")
 
+    def test_local_copy_failure_is_not_switch_unreachable(self):
+        tasks = backend.yaml.safe_load(
+            (backend.ROOT / "automation/roles/atlas_check/tasks/raw/cisco.yml").read_text())
+        copy = next(task for task in tasks if "ansible.builtin.copy" in task)
+        self.assertEqual(copy["delegate_to"], "localhost")
+        self.assertIn("ANSIBLE_LOCAL_TEMP", copy["vars"]["ansible_remote_tmp"])
+        self.assertTrue(copy["no_log"])
+
+        def unreachable(**kw):
+            kw["event_handler"]({
+                "event": "runner_on_unreachable",
+                "event_data": {"task": "atlas_check : " + copy["name"], "res": {"censored": True}},
+            })
+            return backend.SimpleNamespace(status="failed", rc=4)
+
+        with patch.object(backend, "CapturingRunner", return_value=unreachable):
+            with self.assertRaises(NxosResultStorageError):
+                self.execute(records())
+
     def test_failed_connection(self):
         for message, error in (("authentication failed", AuthenticationFailedError),
                                ("connection refused", ConnectionFailedError)):
@@ -175,6 +194,11 @@ class NxosReports(unittest.TestCase):
         else:
             self.assertIsNone(log["filename"])
         return result
+
+    def test_collector_connection_failure_is_identifiable(self):
+        self.backend.execute.side_effect = ConnectionFailedError()
+        result = self.collect([], "FAILED")
+        self.assertEqual(result["collection_output"][0]["error"], "nxos_collector_connection_failed")
 
     def test_all_commands(self):
         data = records()

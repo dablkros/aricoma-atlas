@@ -16,6 +16,10 @@
   become: false
   vars:
     ansible_connection: local
+    # The delegated localhost does not inherit atlas_target's inventory.
+    # Container UIDs may have no writable home or passwd entry.
+    ansible_remote_tmp: "{{ lookup('ansible.builtin.env', 'ANSIBLE_LOCAL_TEMP') }}"
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
     ansible_become: false
   ansible.builtin.copy:
     content: "{{ {'commands': atlas_raw_command_results} | to_json }}"

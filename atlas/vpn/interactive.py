@@ -20,7 +20,7 @@ import time
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from atlas.api.errors import AtlasError
-from atlas.prophylaxis.errors import SSH_AUTH_ERRORS
+from atlas.prophylaxis.errors import NxosResultStorageError, SSH_AUTH_ERRORS
 from atlas.api.operator_auth import SESSION_COOKIE, authenticated_principal
 from atlas.vpn.checkpoint import CheckpointError, Profile, hostname
 from fastapi.responses import JSONResponse
@@ -157,7 +157,7 @@ _COLLECTOR_ERRORS = frozenset({
     "execution_failed", "unsupported_platform", "ansible_execution_failed",
     "ansible_content_error", "host_key_unknown", "host_key_mismatch",
     "connection_timeout", "authentication_failed", "connection_failed",
-    "ssh_negotiation_failed", "parse_failed", *SSH_AUTH_ERRORS,
+    "ssh_negotiation_failed", "parse_failed", *SSH_AUTH_ERRORS, NxosResultStorageError.code,
 })
 
 

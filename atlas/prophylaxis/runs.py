@@ -718,6 +718,7 @@ class DeviceFactsRunService:
         }
         if window:
             report["nxos_window" if nxos else "f5_window"] = window
+        stage = "inventory"
         try:
             target = device_target(device)
             identity = self._raw_identity(
@@ -752,12 +753,14 @@ class DeviceFactsRunService:
                     telnet_services, profile.telnet_fallback_default_port,
                 ) if telnet_services else None
             )
+            stage = "openbao"
             credentials = self.openbao.get_device_credentials(
                 target.vendor,
                 target.credential_profile,
                 authentication=profile.authentication,
                 purpose="prophylaxis",
             )
+            stage = "collector"
             raw = (backend or self.backend).execute(
                 host=target.host,
                 port=resolved_port,
@@ -1070,6 +1073,8 @@ class DeviceFactsRunService:
                 and re.fullmatch(r"[a-z0-9_]{1,100}", candidate_code)
                 else "raw_collection_failed"
             )
+            if nxos and reason_code == "connection_failed":
+                reason_code = f"nxos_{stage}_connection_failed"
             report["connection"]["reason_code"] = reason_code
             report["collection"]["reason_code"] = reason_code
             report["finished_at"] = finished_at.isoformat()
