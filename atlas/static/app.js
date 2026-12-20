@@ -2822,13 +2822,15 @@ async function loadRawCommand(button, pre, command) {
     const runId = elements.prophylaxisExplorerRun.value;
     const artifact = elements.prophylaxisExplorerReport.value;
     const deviceId = elements.prophylaxisExplorerDevice.value;
+    const full = state.prophylaxisExplorerDevice?.nxos_window ? "&full=true" : "";
     const payload = await apiRequest(
-      `/api/prophylaxis/runs/${runId}/reports/${encodeURIComponent(artifact)}/devices/${deviceId}/commands/${encodeURIComponent(command.command_id)}?limit=65536`,
+      `/api/prophylaxis/runs/${runId}/reports/${encodeURIComponent(artifact)}/devices/${deviceId}/commands/${encodeURIComponent(command.command_id)}?limit=65536${full}`,
       { headers: prophylaxisHeaders() },
     );
     pre.textContent = payload.raw_output || "No raw output was stored.";
     pre.hidden = false;
-    button.textContent = payload.raw_response_truncated ? "Raw output loaded (bounded)" : "Raw output loaded";
+    button.textContent = payload.truncated ? "Raw output truncated during collection"
+      : payload.raw_response_truncated ? "Raw output loaded (bounded)" : "Raw output loaded";
   } catch (error) {
     button.disabled = false;
     button.textContent = "Retry raw output";
@@ -2921,7 +2923,9 @@ function renderReportCommands() {
       ...(facts.hostname && facts.hostname !== device.hostname ? [["Reported hostname", facts.hostname]] : []),
       ...(device.collection_profile ? [["Collection profile", device.collection_profile]] : []),
       ["Collection mode", titleCase(report.mode || "device_facts")],
-      ["Software version", facts.os_version], ["Build", facts.os_build],
+      ["Software version", facts.os_version],
+      ...(device.platform === "cisco-nxos" && !facts.os_build && facts.boot_image
+        ? [["Boot image", facts.boot_image]] : [["Build", facts.os_build]]),
       ["Serial number", facts.serial_number], ["Uptime", uptime],
       ...(report.outputs?.length ? [["Parser coverage", parserCoverage]] : []),
       ["Collection", report.collection?.status],

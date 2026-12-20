@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from atlas.api.errors import AtlasError
 from atlas.api.operator_auth import require_operator
 from atlas.api.schemas.prophylaxis import ProphylaxisDeviceResponse
+from atlas.prophylaxis.cisco_raw import NXOS_LONG_OUTPUT_BYTES
 from atlas.prophylaxis.nxos_logs import nxos_manifest
 from atlas.prophylaxis.f5_logs import build_manifest
 from atlas.prophylaxis.models import StoredCPUCheckResult
@@ -349,6 +350,7 @@ def prophylaxis_report_command(
     run_id: UUID, artifact: str, device_id: int, command_id: str, request: Request,
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=32768, ge=1, le=65536),
+    full: bool = False,
 ) -> dict:
     report = _report_device(_report(request, run_id, artifact), device_id)
     _, projected = overview(report)
@@ -356,6 +358,9 @@ def prophylaxis_report_command(
         if item.get("command_id") != command_id:
             continue
         raw = str(item.get("stdout") or "")
+        if full and report.get("nxos_window"):
+            # Avoid repeatedly reading a large site report for each 64 KiB slice.
+            limit = NXOS_LONG_OUTPUT_BYTES
         return {
             **{key: value for key, value in item.items() if key != "stdout"},
             "command": command, "raw_output": raw[offset:offset + limit],

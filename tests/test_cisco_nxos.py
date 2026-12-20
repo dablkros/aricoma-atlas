@@ -5,7 +5,9 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
-from atlas.prophylaxis.nxos_logs import log_command, nxos_commands
+from atlas.prophylaxis.nxos_logs import log_command, nxos_commands, nxos_manifest
+from atlas.prophylaxis.raw_export import export_device
+from atlas.vpn.prophylaxis_client import extended_collection
 from atlas.prophylaxis.f5_logs import collection_window
 from atlas.vpn import collector_app
 
@@ -21,10 +23,34 @@ import test_prophylaxis_tenants as fixtures
 RANGE = "12/20/2026:17:00:00--12/13/2026:17:00:00"
 WEEK = "show logging logfile start-time 2026 dec 13 17:00:00 end-time 2026 dec 20 17:00:00"
 PLATFORM = "cisco-nxos"
+EXTRA = {
+    "show clock": "12:00:00 CET Sun Dec 20 2026",
+    "show hostname": "switch01",
+    "show interface": "Ethernet1/1 is up",
+    "show interface description": "Eth1/1 uplink",
+    "show interface status": "Eth1/1 connected",
+    "show interface transceiver details": "Ethernet1/1 transceiver is present",
+    "show ip interface brief": "Eth1/1 192.0.2.1 up",
+    "show ip arp": "192.0.2.2 0000.5e00.5301",
+    "show mac address-table": "10 0000.5e00.5301 Eth1/1",
+    "show cdp neighbors detail": "Device ID switch02",
+    "show lldp neighbors detail": "System Name switch02",
+    "show processes cpu history": "CPU history",
+    "show processes memory": "PID 100 memory 100",
+    "show license summary": "License summary",
+    "show license all": "License status",
+    "show license usage": "Feature enabled",
+    "show crypto ca certificates": "Certificate status Available",
+    "show cores": "Module Process",
+    "dir bootflash:": "123 bytes free",
+    "show diagnostic result module all": "Module 1 Pass",
+    "show ntp status": "Clock is synchronized",
+    "show ntp peers": "192.0.2.1",
+}
 COMMANDS = (
     "show version", "show inventory", "show module", "show environment", "show system resources",
     "show interface brief", "show interface counters errors", "show port-channel summary",
-    "show vlan brief", "show spanning-tree", "show vpc", "show ip route", WEEK,
+    "show vlan brief", "show spanning-tree", "show vpc", "show ip route", *EXTRA, WEEK,
     "show ntp peer-status",
 )
 LOG = "  2026 Dec 15 14:01:02 switch %AUTH: permission denied (command timeout)\r\n"
@@ -32,9 +58,14 @@ LOG = "  2026 Dec 15 14:01:02 switch %AUTH: permission denied (command timeout)\
 
 def records():
     outputs = (
-        "NXOS: version 10.4(5)", "Chassis C93360YC-FX2", "1 48 Ethernet", "Fan1 ok",
+        "  BIOS: version 05.53\n  NXOS: version 10.4(5) [Maintenance Release]\n"
+        "  NXOS image file is: bootflash:///nxos64-cs.10.4.5.M.bin\n"
+        "  Processor Board ID BOARD01\nKernel uptime is 405 day(s), 1 hour(s), 59 minute(s), 36 second(s)\n"
+        "  Reason: Reload",
+        'NAME: "Chassis", DESCR: "Nexus"\nPID: C93360YC-FX2 , VID: V01 , SN: CHASSIS01',
+        "1 48 Ethernet", "Fan1 ok",
         "Load average: 0.1", "Eth1/1 up", "Eth1/1 0 0", "Po1(SU)", "1 default active",
-        "VLAN0001", "vPC domain id: 1", "192.0.2.0/24", LOG, "192.0.2.1",
+        "VLAN0001", "vPC domain id: 1", "192.0.2.0/24", *EXTRA.values(), LOG, "192.0.2.1",
     )
     return [dict(command=c, stdout=v, started_at="2026-12-20T12:00:00Z",
                  finished_at="2026-12-20T12:00:00.850Z") for c, v in zip(COMMANDS, outputs, strict=True)]
@@ -51,12 +82,48 @@ class NxosTransportTests(unittest.TestCase):
         self.assertEqual((profile.transport, profile.ansible_network_os), ("ssh", "cisco.nxos.nxos"))
         self.assertEqual(cisco_raw_commands(PLATFORM, "identity"), COMMANDS[:2])
         self.assertEqual(nxos_commands(RANGE), COMMANDS)
-        self.assertEqual((NXOS_BASE.name, NXOS_BASE.version), ("cisco-nxos-base", "1.0"))
+        self.assertEqual((NXOS_BASE.name, NXOS_BASE.version), ("cisco-nxos-base", "1.1"))
         self.assertEqual(NXOS_BASE.timeout_policy, "ansible_command_timeout")
         self.assertTrue(NXOS_BASE.mandatory)
         for item in CISCO_COMMAND_REGISTRY.resolve(PLATFORM, "full_collection"):
             self.assertTrue(item.category and NXOS_BASE.commands[item.id])
             self.assertEqual(item.parser.engine, "none")
+
+    def test_pack_is_read_only_and_has_one_bounded_log(self):
+        self.assertEqual(len(COMMANDS), len(set(COMMANDS)))
+        self.assertTrue(all(c.startswith("show ") or c == "dir bootflash:" for c in COMMANDS))
+        self.assertFalse(any("running-config" in c or "|" in c or ";" in c for c in COMMANDS))
+        self.assertEqual([c for c in COMMANDS if c.startswith("show logging")], [WEEK])
+        self.assertNotIn("show asp drop", COMMANDS)
+        self.assertNotIn("show interface transceiver details", cisco_raw_commands("cisco-ios", "full_collection"))
+
+    def test_vpn_timeout_scope(self):
+        body = dict(collector_id=CollectorId.CISCO_RAW, platform=PLATFORM, raw_mode="full_collection")
+        self.assertTrue(extended_collection(body))
+        self.assertFalse(extended_collection(dict(body, raw_mode="identity")))
+        self.assertFalse(extended_collection(dict(body, platform="cisco-ios-xe")))
+        self.assertTrue(extended_collection(dict(body, collector_id="f5_raw", platform="f5-big-ip-tmos")))
+
+    def test_historical_failed_run_keeps_its_original_plan(self):
+        report = {"run_id": "old", "nxos_window": {"range": RANGE}, "outputs": {},
+                  "device": {"hostname": "unit", "netbox_id": 1, "management_ip": "192.0.2.1",
+                             "platform": PLATFORM},
+                  "ignored_commands": [], "connection": {"reason_code": "connection_failed"}}
+        exported = export_device(report)
+        self.assertEqual(exported["collection_stats"]["failed"], 14)
+        self.assertEqual([i["command"] for i in exported["collection_output"]],
+                         [c for c in COMMANDS if c not in EXTRA])
+        self.assertEqual(nxos_manifest(report, exported)["command_pack_version"], "1.0")
+
+    def test_session_paging_control_is_nxos_only(self):
+        tasks = backend.yaml.safe_load(
+            (backend.ROOT / "automation/roles/atlas_check/tasks/raw/cisco.yml").read_text())
+        setup = next(t for t in tasks if "ansible.netcommon.cli_command" in t)
+        self.assertEqual(setup["when"], "atlas_nxos_base | default(false)")
+        self.assertEqual(setup["ansible.netcommon.cli_command"]["command"], "terminal length 0")
+        self.assertLess(tasks.index(setup), next(i for i, t in enumerate(tasks) if "loop" in t))
+        self.assertEqual(len(NXOS_BASE.paged_commands), 10)
+        self.assertNotIn("show radius-server statistics", COMMANDS)
 
     def test_week_only(self):
         self.assertEqual(log_command(RANGE), WEEK)
@@ -171,14 +238,26 @@ class NxosReports(unittest.TestCase):
         self.assertNotIn("fixture-user", response.text)
         member = url + "/devices/1"
         summary = self.client.get(member, headers=self.headers).json()
-        self.assertFalse(summary["identity"])
+        self.member = member
+        if result["collection_stats"]["status"] == "completed":
+            facts = summary["identity"]
+            self.assertEqual(facts["os_version"], "10.4(5)")
+            self.assertEqual(facts["serial_number"], "CHASSIS01")
+            self.assertTrue(facts["uptime"].startswith("405 day"))
+            self.assertEqual(facts["boot_image"], "nxos64-cs.10.4.5.M.bin")
+            self.assertNotIn("os_build", facts)
+            self.assertEqual([i["parser_engine"] for i in summary["outputs"][:2]], ["ntc_textfsm"] * 2)
+            self.assertEqual(self.client.get(url + "/download", headers=self.headers).json(), payload)
         self.assertEqual(summary["weekly_logs"]["collection_window"]["lookback_hours"], 168)
-        self.assertTrue(all(i["parser_status"] == "not_requested" for i in summary["outputs"]))
+        self.assertTrue(all(i["parser_status"] == "not_requested" for i in summary["outputs"]
+                            if i["command"] not in COMMANDS[:2]))
         logs = member + "/logs/"
         root = Path(run["report_path"]).parent / "logs"
         manifest = self.client.get(logs + "manifest.json", headers=self.headers).json()
         self.assertEqual(manifest, json.loads((root / "manifest.json").read_text())["devices"][0])
         self.assertEqual(manifest["collection_window"]["device_timezone"], zone)
+        self.assertEqual(manifest["command_pack_version"], "1.1")
+        self.assertNotIn("pack_version", manifest["collection_window"])
         log, = manifest["files"]
         item = result["collection_output"][-2]
         self.assertEqual(log["command"], expected[-2])
@@ -203,7 +282,7 @@ class NxosReports(unittest.TestCase):
     def test_all_commands(self):
         data = records()
         result = self.collect(data, "COMPLETED")
-        self.assertEqual(result["collection_stats"], dict(status="completed", successful=14, failed=0))
+        self.assertEqual(result["collection_stats"], dict(status="completed", successful=len(COMMANDS), failed=0))
         for record, item in zip(data, result["collection_output"], strict=True):
             self.assertEqual(set(item), {"command", "status", "duration_ms", "timestamp_start",
                                          "timestamp_end", "truncated", "raw_cli", "error"})
@@ -229,6 +308,42 @@ class NxosReports(unittest.TestCase):
         self.assertEqual(output[-2]["error"], "output_limit_exceeded")
         self.assertTrue(output[-2]["truncated"])
         self.assertEqual(output[-1]["status"], "success")
+
+    def test_full_output_reaches_json_and_browse(self):
+        data = records()
+        specs = CISCO_COMMAND_REGISTRY.resolve(PLATFORM, "full_collection")
+        for spec, row in zip(specs, data, strict=True):
+            if spec.id in NXOS_BASE.paged_commands:
+                count = 65000 if spec.command == "show interface" else 4000
+                row["stdout"] = "Ethernet1/1 is up\n" * count + "FINAL-LINE"
+        result = self.collect(data, "COMPLETED")
+        for spec, row, exported in zip(specs, data, result["collection_output"], strict=True):
+            if spec.id not in NXOS_BASE.paged_commands:
+                continue
+            self.assertEqual(exported["raw_cli"], row["stdout"])
+            url = f"{self.member}/commands/{spec.id}"
+            self.assertEqual(self.client.get(url + "?full=true").status_code, 401)
+            preview = self.client.get(url + "?limit=65536", headers=self.headers).json()
+            self.assertTrue(preview["raw_response_truncated"])
+            full = self.client.get(url + "?full=true", headers=self.headers).json()
+            self.assertFalse(full["raw_response_truncated"])
+            self.assertEqual(full["raw_output"], row["stdout"])
+
+    def test_pager_left_in_output_is_an_error(self):
+        data = records()
+        i = COMMANDS.index("show interface")
+        data[i].update(stdout="Ethernet1/1 is up\n\x1b[7m--More--\x1b[0m")
+        result = self.collect(data, "PARTIAL")
+        self.assertEqual(result["collection_output"][i]["error"], "interactive_pagination")
+
+    def test_partial_extension_continues_to_weekly_logs(self):
+        data = records()
+        idx = COMMANDS.index("show interface description")
+        data[idx].update(stdout="% Invalid input detected at '^' marker.")
+        result = self.collect(data, "PARTIAL")
+        self.assertEqual(result["collection_stats"]["failed"], 1)
+        self.assertEqual(result["collection_output"][idx]["status"], "unsupported")
+        self.assertEqual(result["collection_output"][-2]["raw_cli"], LOG)
 
     def test_no_fallback(self):
         data = records()

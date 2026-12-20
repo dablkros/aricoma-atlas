@@ -19,6 +19,7 @@ RAW_SCHEMA_VERSION = "1.0"
 CISCO_RAW_SCHEMA_VERSION = RAW_SCHEMA_VERSION
 CISCO_COMMAND_REGISTRY = DEFAULT_CISCO_COMMAND_REGISTRY
 NXOS_BASE = CISCO_COMMAND_REGISTRY.catalog.raw_packs["cisco-nxos"]
+NXOS_LONG_OUTPUT_BYTES = 10 * 1024 * 1024
 NXOS_LOG = "show logging logfile"  # planning label, never execute without bounds
 CISCO_RAW_PLATFORMS = CISCO_COMMAND_REGISTRY.platforms
 # Backwards-compatible derived views. The platform matrix itself lives only in YAML.
@@ -301,7 +302,7 @@ def classify_command_record(
             r"unexpected end of output|ambiguous command|unrecognized command|authorization denied|"
             r"authorization failed|unsupported command|unknown command|error:|output (?:was )?truncated)", line)]
         evidence = "\n".join([message, *diagnostics])
-        if re.search(r"(?im)^\s*(?:\x1b\[[0-9;]*m)*--+\s*more\s*--+|^\s*press (?:any key|space|return)", stdout):
+        if re.search(r"(?im)^[ \t\x08]*(?:\x1b\[[0-9;]*[Km])*--+\s*more\s*--+|^\s*press (?:any key|space|return)", stdout):
             return CiscoRawCommandResult(**common, status="error", reason_code="interactive_pagination")
         if record.get("truncated") or re.search(r"(?i)incomplete output|unexpected end of output|output (?:was )?truncated", evidence):
             return CiscoRawCommandResult(**common, status="error", reason_code="incomplete_output")

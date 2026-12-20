@@ -243,7 +243,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(brand_mark.headers["content-type"], "image/png")
         self.assertEqual(script.headers["Cache-Control"], "no-store")
         self.assertEqual(styles.headers["Cache-Control"], "no-store")
-        self.assertIn("/static/app.js?v=20261220-4", page.text)
+        self.assertIn("/static/app.js?v=20261220-6", page.text)
         self.assertIn("/static/auth-browser.js?v=20261213-1", page.text)
         self.assertNotIn('id="checkpoint-open"', page.text)
         self.assertNotIn('id="checkpoint-profile"', page.text)

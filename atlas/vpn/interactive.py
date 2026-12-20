@@ -26,7 +26,7 @@ from atlas.vpn.checkpoint import CheckpointError, Profile, hostname
 from fastapi.responses import JSONResponse
 from atlas.vpn.models import CheckpointDiagnostics, VPNConnectivityTestResult, VPNMFATestState, public_gateway_ipv4
 from atlas.vpn.worker_client import InteractiveTestTarget
-from atlas.vpn.prophylaxis_client import VPNAnsibleBackend, VPNProphylaxisError
+from atlas.vpn.prophylaxis_client import VPNAnsibleBackend, VPNProphylaxisError, extended_collection
 
 ROOT = Path("/run/atlas-checkpoint")
 router = APIRouter(prefix="/prophylaxis/runs")
@@ -182,8 +182,7 @@ def _collector_failure(response):
 def post(path, body):
     conn = http.client.HTTPConnection("localhost")
     conn.sock = socket.socket(socket.AF_UNIX)
-    full_f5 = body.get("collector_id") == "f5_raw" and body.get("raw_mode") == "full_collection"
-    conn.sock.settimeout(930 if full_f5 else 310)
+    conn.sock.settimeout(930 if extended_collection(body) else 310)
     try:
         conn.sock.connect(str(path))
         conn.request("POST", "/execute", json.dumps(body), {"Content-Type": "application/json"})

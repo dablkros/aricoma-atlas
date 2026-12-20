@@ -10,6 +10,14 @@ import requests
 from atlas.prophylaxis.models import RawCollectorResult
 
 
+def extended_collection(body):
+    """Allow the 900 second Runner job plus time to transfer its result."""
+    if not body or body.get("raw_mode") != "full_collection":
+        return False
+    collector = body.get("collector_id")
+    return collector == "f5_raw" or (collector == "cisco_raw" and body.get("platform") == "cisco-nxos")
+
+
 class VPNProphylaxisError(RuntimeError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -35,8 +43,7 @@ class _Client:
         try:
             response = requests.request(
                 method, f"{self.base_url}{path}", headers=self._headers(),
-                json=json, timeout=(max(self.timeout, 930) if json and json.get("collector_id") == "f5_raw"
-                                    and json.get("raw_mode") == "full_collection" else self.timeout),
+                json=json, timeout=max(self.timeout, 930) if extended_collection(json) else self.timeout,
             )
             data = response.json()
         except (requests.RequestException, ValueError):

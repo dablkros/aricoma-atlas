@@ -15,9 +15,21 @@ platforms:
 raw_packs:
   cisco-nxos:
     name: cisco-nxos-base
-    version: "1.0"
+    version: "1.1"
     timeout_policy: ansible_command_timeout
     mandatory: true
+    # The operator reached a pager. This confirms syntax, not end-to-end completeness.
+    paged_commands:
+      - interfaces_detail
+      - interfaces_description
+      - interfaces_status
+      - transceiver_inventory
+      - cdp_neighbors
+      - lldp_neighbors
+      - nxos_cpu_history
+      - nxos_process_memory
+      - license_all
+      - nxos_diagnostics
     verification:
       real_device_tested: true
       tested_models: [C93360YC-FX2]
@@ -36,6 +48,28 @@ raw_packs:
       spanning_tree: Spanning tree status
       ha_status: Virtual port-channel status
       routing_table: IP routing table
+      device_clock: Device time and zone
+      nxos_hostname: Device hostname
+      interfaces_detail: Per-interface operational details
+      interfaces_description: Interface descriptions
+      interfaces_status: Interface status and speed
+      transceiver_inventory: Optics and diagnostics
+      ip_interfaces_brief: Layer 3 interface addresses and status
+      arp_table: IPv4 ARP entries
+      mac_address_table: MAC forwarding entries
+      cdp_neighbors: CDP neighbors
+      lldp_neighbors: LLDP neighbors
+      nxos_cpu_history: CPU utilization history
+      nxos_process_memory: Memory use per process
+      license_summary: License summary
+      license_all: License details
+      nxos_lic_usage: License usage by feature
+      nxos_certs: Public certificate inventory
+      nxos_cores: Core dump index
+      directory_listing: Bootflash file listing and capacity
+      nxos_diagnostics: Module diagnostics already performed
+      ntp_detail: NTP synchronization status
+      nxos_ntp_peers: Configured NTP peers
       nxos_recent_logs: Last 168 hours in the device time zone (requires explicit bounds)
       ntp_status: NTP peer status
 
@@ -129,6 +163,9 @@ commands:
     priority: 5
     modes: [full_collection]
     variants:
+      - platforms: [cisco-nxos]
+        command: "show clock"
+        parser: {engine: none}
       - platforms: [cisco-ios-xe]
         command: show clock detail
         parser:
@@ -157,6 +194,9 @@ commands:
     priority: 24
     modes: [full_collection]
     variants:
+      - platforms: [cisco-nxos]
+        command: "dir bootflash:"
+        parser: {engine: none}
       - platforms: [cisco-ios-xe]
         command: dir
         parser: {engine: none}
@@ -181,6 +221,9 @@ commands:
     priority: 145
     modes: [full_collection]
     variants:
+      - platforms: [cisco-nxos]
+        command: "show ip interface brief"
+        parser: {engine: none}
       - platforms: [cisco-ios-xe]
         command: show ip interface brief
         parser:
@@ -233,6 +276,9 @@ commands:
     priority: 342
     modes: [full_collection]
     variants:
+      - platforms: [cisco-nxos]
+        command: "show mac address-table"
+        parser: {engine: none}
       - platforms: [cisco-ios-xe]
         command: show mac address-table
         parser:
@@ -275,6 +321,9 @@ commands:
     priority: 512
     modes: [full_collection]
     variants:
+      - platforms: [cisco-nxos]
+        command: "show ntp status"
+        parser: {engine: none}
       - platforms: [cisco-ios-xe]
         command: show ntp status
         parser: {engine: none}
@@ -285,6 +334,9 @@ commands:
     priority: 520
     modes: [full_collection]
     variants:
+      - platforms: [cisco-nxos]
+        command: "show license summary"
+        parser: {engine: none}
       - platforms: [cisco-ios-xe]
         command: show license summary
         parser: {engine: none}
@@ -309,6 +361,9 @@ commands:
     priority: 524
     modes: [full_collection]
     variants:
+      - platforms: [cisco-nxos]
+        command: "show license all"
+        parser: {engine: none}
       - platforms: [cisco-ios-xe]
         command: show license all
         parser:
@@ -716,6 +771,9 @@ commands:
     priority: 310
     modes: [full_collection]
     variants:
+      - platforms: [cisco-nxos]
+        command: "show ip arp"
+        parser: {engine: none}
       - platforms: [cisco-ios, cisco-ios-xe]
         command: show arp
         parser:
@@ -963,4 +1021,76 @@ commands:
     variants:
       - platforms: [cisco-nxos]
         command: show logging logfile
+        parser: {engine: none}
+
+  - id: nxos_hostname
+    category: device_identity
+    priority: 651
+    modes: [full_collection]
+    variants:
+      - platforms: [cisco-nxos]
+        command: "show hostname"
+        parser: {engine: none}
+
+  - id: nxos_cpu_history
+    category: cpu
+    priority: 661
+    modes: [full_collection]
+    variants:
+      - platforms: [cisco-nxos]
+        command: "show processes cpu history"
+        parser: {engine: none}
+
+  - id: nxos_process_memory
+    category: memory
+    priority: 662
+    modes: [full_collection]
+    variants:
+      - platforms: [cisco-nxos]
+        command: "show processes memory"
+        parser: {engine: none}
+
+  - id: nxos_lic_usage
+    category: licensing
+    priority: 665
+    modes: [full_collection]
+    variants:
+      - platforms: [cisco-nxos]
+        command: "show license usage"
+        parser: {engine: none}
+
+  - id: nxos_certs
+    category: hardware_inventory
+    priority: 666
+    modes: [full_collection]
+    variants:
+      - platforms: [cisco-nxos]
+        command: "show crypto ca certificates"
+        parser: {engine: none}
+
+  - id: nxos_cores
+    category: filesystems
+    priority: 667
+    modes: [full_collection]
+    variants:
+      - platforms: [cisco-nxos]
+        command: "show cores"
+        parser: {engine: none}
+
+  - id: nxos_diagnostics
+    category: environment
+    priority: 669
+    modes: [full_collection]
+    variants:
+      - platforms: [cisco-nxos]
+        command: "show diagnostic result module all"
+        parser: {engine: none}
+
+  - id: nxos_ntp_peers
+    category: time
+    priority: 671
+    modes: [full_collection]
+    variants:
+      - platforms: [cisco-nxos]
+        command: "show ntp peers"
         parser: {engine: none}

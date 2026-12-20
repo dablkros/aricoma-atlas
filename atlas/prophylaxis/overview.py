@@ -2,7 +2,11 @@
 
 import re
 
-from atlas.prophylaxis.cisco_raw import CISCO_RAW_PLATFORMS, NXOS_BASE
+from pydantic import ValidationError
+
+from atlas.prophylaxis.cisco_raw import (
+    CISCO_RAW_PLATFORMS, CiscoRawCommandResult, NXOS_BASE, parse_command_output,
+)
 from automation.library.atlas_f5_tmsh import PLATFORM as F5
 
 
@@ -92,6 +96,13 @@ def _identity_fields(platform, command, item):
                                          fields.get("os"), fields.get("version"),
                                          fields.get("software_version"), fields.get("sw_version"), version)
             facts["os_build"] = _value(normalized.get("os_build"), fields.get("build"))
+            if platform == "cisco-nxos":
+                facts["os_build"] = _value(facts["os_build"], _match(
+                    text, r"^[ \t]*NXOS build(?: ID| number)?:[ \t]*([\w.-]+)"))
+                image = _value(fields.get("boot_image"), _match(
+                    text, r"^[ \t]*NXOS image file is:[ \t]*(\S+)"))
+                if image:
+                    facts["boot_image"] = image.rsplit("/", 1)[-1].removeprefix("bootflash:")
             facts["serial_number"] = _value(fields.get("serial"),
                                              _match(text, r"^[ \t]*(?:Processor board ID|Serial Number:)[ \t]+([\w.-]+)"))
             facts["uptime"] = _value(fields.get("uptime"), _match(text, r"^\S+ uptime is (\d[^\r\n]*)"))
@@ -108,13 +119,26 @@ def _identity_fields(platform, command, item):
 def overview(report):
     """Project only complete identity commands. Do not modify the stored report."""
     platform = (report.get("device") or {}).get("platform")
-    if platform == "cisco-nxos" and report["device"].get("collection_profile") == NXOS_BASE.name:
-        return {}, report.get("outputs", {})
+    nxos_base = platform == "cisco-nxos" and report["device"].get("collection_profile") == NXOS_BASE.name
     facts, outputs = {}, {}
     for command, item in (report.get("outputs") or {}).items():
         outputs[command] = item
         if item.get("status", "success") != "success" or item.get("truncated"):
             continue
+        if nxos_base:
+            # Reuse the identity templates on read, including older raw-only reports.
+            if command not in {"show version", "show inventory"}:
+                continue
+            if (item.get("parsing_status", "skipped") == "skipped" and not item.get("structured_data")
+                    and len(item.get("stdout") or "") <= 262144):
+                try:
+                    record = CiscoRawCommandResult.model_validate({**item, "command": command})
+                except ValidationError:
+                    pass  # Older reports can lack timing fields. Keep the header fallback.
+                else:
+                    parsed = parse_command_output(record, platform=platform)
+                    item = parsed.model_dump(mode="json", exclude_none=True)
+                    outputs[command] = item
         if command not in {
             "show version", "show system", "show inventory", "show sys version", "show sys hardware",
             "show sys clock", "show sys uptime", "show sys performance system", "list sys global-settings hostname",
@@ -124,7 +148,10 @@ def overview(report):
             continue
         found = _identity_fields(platform, command, item)
         for key, value in found.items():
-            facts.setdefault(key, value)
+            if nxos_base and command == "show inventory" and key == "serial_number":
+                facts[key] = value
+            else:
+                facts.setdefault(key, value)
         if found and item.get("parsing_status") != "success" and not item.get("structured_data"):
             outputs[command] = {
                 **item, "command_id": item.get("command_id") or command.replace(" ", "_"),

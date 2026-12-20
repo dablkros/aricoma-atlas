@@ -44,6 +44,7 @@ from atlas.prophylaxis.cisco_raw import (
     CISCO_RAW_PLATFORMS,
     CISCO_COMMAND_REGISTRY,
     NXOS_BASE,
+    NXOS_LONG_OUTPUT_BYTES,
     CISCO_RAW_SCHEMA_VERSION,
     CiscoRawDeviceReport,
     cisco_raw_commands,
@@ -717,7 +718,10 @@ class DeviceFactsRunService:
             "started_at": started_at.isoformat(),
         }
         if window:
-            report["nxos_window" if nxos else "f5_window"] = window
+            if nxos:
+                report["nxos_window"] = {**window, "pack_version": NXOS_BASE.version}
+            else:
+                report["f5_window"] = window
         stage = "inventory"
         try:
             target = device_target(device)
@@ -846,9 +850,13 @@ class DeviceFactsRunService:
                         candidate = {"command": command, "failed": True, "message": window["error"]}
                     elif isinstance(candidate.get("stdout"), str):
                         candidate = {**candidate, "stdout": f5_tmsh.sanitize(candidate["stdout"], secret_values)}
+                # Long NX-OS reports share the 10 MiB ceiling used for large CLI artifacts.
+                limit = self.raw_command_max_bytes
+                if nxos and nxos_specs[index].id in NXOS_BASE.paged_commands:
+                    limit = NXOS_LONG_OUTPUT_BYTES
                 classified = classify_command_record(
                     candidate,
-                    max_output_bytes=self.raw_command_max_bytes,
+                    max_output_bytes=limit,
                     platform=target.platform,
                     nxos_base=nxos, secrets=secret_values,
                 )

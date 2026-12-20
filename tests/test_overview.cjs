@@ -49,6 +49,13 @@ function overview() {
   assert.equal(overview()["Build"], "0.0.12");
   assert.equal(overview()["Parser coverage"], "1/1 parsed");
   assert.equal(overview()["Uptime"], "Not collected");
+  state.prophylaxisExplorerDevice = {device: {platform: "cisco-nxos"}, mode: "full_collection",
+    identity: {os_version: "10.4(5)", boot_image: "nxos.bin", serial_number: "CHASSIS01", uptime: "405 days"},
+    outputs: [{parsing_status: "success"}, {parsing_status: "success"}, {parsing_status: "skipped"}]};
+  context.renderReportCommands();
+  assert.equal(overview()["Boot image"], "nxos.bin");
+  assert.equal(overview()["Software version"], "10.4(5)");
+  assert.equal(overview()["Parser coverage"], "2/2 parsed");
 })().catch(err => {console.error(err); process.exitCode = 1;});
 
 {
@@ -75,3 +82,19 @@ function overview() {
   assert.equal(rows[1][1].textContent, "Incomplete");
   assert.equal(rows[1][3].textContent, "12-15 09:00:00 / 12-14 08:00:00");
 }
+
+(async () => {
+  const full = "Ethernet1/1 is up\n".repeat(65000) + "FINAL-LINE";
+  let requested;
+  const rawContext = {
+    elements, state: {prophylaxisExplorerDevice: {nxos_window: {lookback_hours: 168}}},
+    prophylaxisHeaders: () => ({}), toast: assert.fail,
+    apiRequest: async url => { requested = url; return {raw_output: full, raw_response_truncated: false}; },
+  };
+  vm.runInNewContext(app.slice(app.indexOf("async function loadRawCommand("),
+    app.indexOf("function renderWeeklyLogs(")), rawContext);
+  const pre = element();
+  await rawContext.loadRawCommand(element(), pre, {command_id: "interfaces_detail"});
+  assert.match(requested, /full=true/);
+  assert.equal(pre.textContent, full);
+})().catch(err => {console.error(err); process.exitCode = 1;});

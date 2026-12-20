@@ -134,6 +134,7 @@ class CiscoRawPack(BaseModel):
     version: str = Field(min_length=1)
     timeout_policy: Literal["ansible_command_timeout"]
     mandatory: Literal[True]
+    paged_commands: frozenset[str] = frozenset()
     verification: CiscoVerification
     commands: dict[str, str] = Field(min_length=1)
 
@@ -176,6 +177,8 @@ class CiscoCommandCatalog(BaseModel):
                 definition.id for definition in self.commands if "full_collection" in definition.modes
                 for variant in definition.variants if platform in variant.platforms and variant.enabled
             }
+            if not pack.paged_commands <= pack.commands.keys():
+                raise ValueError(f"unknown paged command for {platform}")
             if not pack.commands.keys() <= available or not all(v.strip() for v in pack.commands.values()):
                 raise ValueError(f"invalid raw pack for {platform}")
         return self
@@ -204,9 +207,12 @@ class CiscoCommandRegistry:
         if not pack:
             return available
         by_id = {item.id: item for item in available}
+        paged = pack.verification.model_copy(update={
+            "evidence": (*pack.verification.evidence, "operator_observed_pager"),
+        })
         return tuple(
             replace(by_id[key], priority=order, parser=CiscoParserSpec(engine="none"),
-                    verification=pack.verification)
+                    verification=paged if key in pack.paged_commands else pack.verification)
             for order, key in enumerate(pack.commands, 1)
         )
 

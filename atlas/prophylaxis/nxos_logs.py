@@ -39,8 +39,8 @@ def nxos_manifest(report, device):
     return {
         "run_id": report["run_id"], "device_id": report["device"]["netbox_id"],
         "hostname": device["hostname"], "command_pack": NXOS_BASE.name,
-        "command_pack_version": NXOS_BASE.version,
-        "collection_window": {k: v for k, v in window.items() if k != "range"},
+        "command_pack_version": window.get("pack_version", "1.0"),
+        "collection_window": {k: v for k, v in window.items() if k not in {"range", "pack_version"}},
         "files": [{
             **{key: value for key, value in log.items() if key != "raw_cli"},
             "log_type": "logging", "filename": "logging.log" if content is not None else None,

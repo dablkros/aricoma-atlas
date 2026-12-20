@@ -3,6 +3,15 @@
   ansible.builtin.set_fact:
     atlas_raw_command_results: []
 
+- name: Disable paging for the current NX-OS full collection SSH session
+  when: atlas_nxos_base | default(false)
+  ansible.netcommon.cli_command:
+    command: terminal length 0
+  changed_when: false
+  failed_when: false
+  ignore_unreachable: true
+  no_log: true
+
 - name: Execute each allow-listed Cisco raw command
   ansible.builtin.include_tasks: ../common/run_cisco_raw_command.yml
   loop: "{{ atlas_cisco_raw_commands }}"

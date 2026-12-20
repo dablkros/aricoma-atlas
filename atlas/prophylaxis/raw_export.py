@@ -36,7 +36,11 @@ def export_device(report):
     if nxos:
         driver = "nxos"
         by_command = {item["command"]: item for item in results}
-        commands = nxos_commands(report["nxos_window"].get("range"), plan=True)
+        window = report["nxos_window"]
+        commands = nxos_commands(window.get("range"), plan=True)
+        if not window.get("pack_version"):
+            # Version 1.0 did not store its plan on connection failure.
+            commands = commands[:12] + commands[-2:]
         if by_command:
             results = [by_command.pop(cmd) for cmd in commands if cmd in by_command]
             results.extend(by_command.values())
