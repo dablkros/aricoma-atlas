@@ -14,6 +14,7 @@ from atlas.api.operator_auth import require_operator
 from atlas.api.schemas.prophylaxis import ProphylaxisDeviceResponse
 from atlas.prophylaxis.f5_logs import build_manifest
 from atlas.prophylaxis.models import StoredCPUCheckResult
+from atlas.prophylaxis.overview import overview
 from atlas.prophylaxis.raw_export import export_device, site_export
 from atlas.prophylaxis.run_models import ProphylaxisRun
 from atlas.prophylaxis.run_store import RunNotFoundError, RunStoreError
@@ -49,13 +50,13 @@ def _report_summary(payload: dict) -> dict:
         "devices_total": len(devices), "devices_successful": 0,
         "devices_partial": 0, "devices_failed": 0,
         "commands_attempted": 0, "commands_successful": 0, "commands_unsupported": 0,
-        "commands_failed": 0, "parsing_successful": 0,
+        "commands_failed": 0, "commands_skipped": 0, "parsing_successful": 0,
         "parsing_failed": 0, "parsing_unavailable": 0,
     }
     summaries = []
     for report in devices:
         collection = report.get("collection") or {}
-        outputs = report.get("outputs") or {}
+        _, outputs = overview(report)
         collection_status = collection.get("status")
         if collection_status == "completed":
             counters["devices_successful"] += 1
@@ -68,7 +69,15 @@ def _report_summary(payload: dict) -> dict:
         counters["commands_unsupported"] += int(collection.get("unsupported") or 0)
         counters["commands_failed"] += sum(int(collection.get(key) or 0) for key in ("permission_denied", "timeout", "error"))
         if report.get("f5_window"):
-            counters["commands_failed"] += int(collection.get("truncated") or 0) + int(collection.get("empty") or 0)
+            skipped = sum(
+                row.get("reason_code") == "not_executed" or
+                (bool(report["f5_window"].get("error")) and row.get("command", "").startswith("show sys log "))
+                for row in report.get("ignored_commands", [])
+            )
+            counters["commands_skipped"] += skipped
+            counters["commands_failed"] += (
+                int(collection.get("truncated") or 0) + int(collection.get("empty") or 0) - skipped
+            )
         counters["parsing_successful"] += sum(item.get("parsing_status") == "success" for item in outputs.values())
         counters["parsing_failed"] += sum(item.get("parsing_status") in {"parse_error", "empty_result"} for item in outputs.values())
         counters["parsing_unavailable"] += sum(item.get("parsing_status") == "no_parser" for item in outputs.values())
@@ -316,12 +325,14 @@ def prophylaxis_report_device(
     run_id: UUID, artifact: str, device_id: int, request: Request,
 ) -> dict:
     report = _report_device(_report(request, run_id, artifact), device_id)
+    facts, projected = overview(report)
     outputs = []
-    for command, item in (report.get("outputs") or {}).items():
+    for command, item in projected.items():
         outputs.append({key: value for key, value in item.items() if key != "stdout"} | {"command": command})
     return {
         **{key: value for key, value in report.items() if key != "outputs"},
         "outputs": outputs,
+        "identity": facts,
         **({"weekly_logs": build_manifest(report, export_device(report))} if report.get("f5_window") else {}),
     }
 
@@ -337,7 +348,8 @@ def prophylaxis_report_command(
     limit: int = Query(default=32768, ge=1, le=65536),
 ) -> dict:
     report = _report_device(_report(request, run_id, artifact), device_id)
-    for command, item in (report.get("outputs") or {}).items():
+    _, projected = overview(report)
+    for command, item in projected.items():
         if item.get("command_id") != command_id:
             continue
         raw = str(item.get("stdout") or "")

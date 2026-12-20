@@ -467,6 +467,26 @@ Chýbajúce hodnoty zostanú `null`; nevypĺňajú sa odhadom.
 SQLite používa všeobecnú tabuľku `check_results`. Pri prvom otvorení migruje
 existujúce CPU riadky z `cpu_check_results` na check ID `cpu_utilization`.
 
+## Browse reports a identita zariadenia
+
+Pri otvorení reportu Atlas doplní **Overview** z úspešných a neskrátených
+výstupov identifikačných príkazov. Použije uložené štruktúrované hodnoty
+a doplní chýbajúce údaje z CLI pre Cisco IOS, IOS-XE, NX-OS, ASA, CBS,
+Catalyst 1200/1300, FortiOS, Check Point Gaia a F5 BIG-IP TMOS. Logy,
+certifikáty a údaje susedného člena HA sa na identifikáciu nepoužívajú.
+Zobrazenie nemení NetBox, pôvodný report ani JSON export Atlas 1.0.
+
+**Hostname** je meno v inventári. Odlišné meno zo zariadenia sa zobrazí ako
+**Reported hostname**. **Collection mode** označuje režim behu. Explicitný
+profil sa uvádza osobitne, ak je uložený. Hodnoty bez zdroja zostanú
+**Not collected**. Čas na hodinách F5 neurčuje uptime. BIOS zariadenia
+NX-OS neurčuje build operačného systému.
+
+Pre úspešné kontroly `device_facts` vrátane Aruba AOS-CX je v zozname
+reportov voľba **Device facts · entire run**. Obsahuje údaje zo zvoleného
+behu naprieč lokalitami. Pri tejto voľbe je dostupný textový súhrn behu.
+Na stiahnutie JSON vyber konkrétny CLI report lokality.
+
 ## Pripnuté dependencies
 
 Python balíky:

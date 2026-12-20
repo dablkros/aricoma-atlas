@@ -1,0 +1,52 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const app = fs.readFileSync(require.resolve("../atlas/static/app.js"), "utf8");
+
+function element() {
+  return {
+    children: [], value: "",
+    add(option) { this.children.push(option); if (!this.value) this.value = option.value; },
+    append(...items) { this.children.push(...items); },
+    addEventListener() {},
+    replaceChildren(...items) { this.children = items; this.value = items[0]?.value || ""; },
+  };
+}
+const elements = { prophylaxisExplorerFilter: element() };
+for (const key of ["Run", "Report", "Device", "Summary", "Categories", "Commands", "Text", "Json"]) {
+  elements["prophylaxisExplorer" + key] = element();
+}
+const facts = {hostname: "aruba-lab", os_version: "FL.10.13.1000", serial_number: "CX01", uptime_seconds: 0};
+const run = { run_id: "run", raw_reports: [], results: [
+  {device_id: 1, check: "device_facts", status: "success", platform: "aruba-aos-cx", device_name: "lab", facts},
+  {device_id: 2, check: "device_facts", status: "failed", facts},
+]};
+const state = {};
+const context = {
+  elements, state, document: {createElement: element},
+  Option: class { constructor(text, value) { this.text = text; this.value = String(value); } },
+  reportExplorerRun: () => run, titleCase: value => value,
+  formatUptimeSeconds: value => value + " s", toast: assert.fail,
+};
+vm.runInNewContext(app.slice(app.indexOf("function renderReportCommands("),
+  app.indexOf("async function openReportExplorer(")), context);
+function overview() {
+  return Object.fromEntries(elements.prophylaxisExplorerCommands.children[0].children.map(
+    pair => pair.children.map(cell => cell.textContent)));
+}
+(async () => {
+  await context.selectExplorerRun();
+  assert.equal(elements.prophylaxisExplorerDevice.children.length, 1);
+  assert.equal(elements.prophylaxisExplorerJson.hidden, true);
+  assert.equal(elements.prophylaxisExplorerText.hidden, false);
+  assert.equal(overview()["Software version"], "FL.10.13.1000");
+  assert.equal(overview()["Serial number"], "CX01");
+  assert.equal(overview()["Uptime"], "0 s");
+  assert.equal(overview()["Reported hostname"], "aruba-lab");
+  state.prophylaxisExplorerDevice = {device: {hostname: "unit"}, mode: "full_collection",
+    identity: {os_version: "17.5.1.11", os_build: "0.0.12"}, outputs: [{parsing_status: "success"}]};
+  context.renderReportCommands();
+  assert.equal(overview()["Build"], "0.0.12");
+  assert.equal(overview()["Parser coverage"], "1/1 parsed");
+  assert.equal(overview()["Uptime"], "Not collected");
+})().catch(err => {console.error(err); process.exitCode = 1;});

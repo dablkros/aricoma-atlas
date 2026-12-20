@@ -7,6 +7,7 @@ const elements = {
   prophylaxisExplorerRun: { value: "run-id" },
   prophylaxisExplorerReport: { value: "site.json" },
   prophylaxisExplorerDevice: { replaceChildren() {} },
+  prophylaxisExplorerSummary: { replaceChildren() {} },
   prophylaxisExplorerCommands: { replaceChildren() {} },
   prophylaxisExplorerCategories: { replaceChildren() {} },
 };

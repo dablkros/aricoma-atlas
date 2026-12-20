@@ -2719,6 +2719,7 @@ function renderReportSummary(summary) {
     ["Commands attempted", summary.commands_attempted],
     ["Commands successful", summary.commands_successful],
     ["Unsupported", summary.commands_unsupported], ["Failed", summary.commands_failed],
+    ...(summary.commands_skipped ? [["Skipped", summary.commands_skipped]] : []),
     ["Parsed", summary.parsing_successful], ["No parser", summary.parsing_unavailable],
     ["Parse failures", summary.parsing_failed],
   ];
@@ -2867,7 +2868,8 @@ function renderWeeklyLogs(manifest, needle) {
     if (needle && !file.log_type.includes(needle)) continue;
     const row = body.insertRow();
     row.insertCell().textContent = file.log_type;
-    const status = file.truncated ? "Truncated" : file.status === "success"
+    const status = error || file.error === "not_executed" ? "Skipped" :
+      file.truncated ? "Truncated" : file.status === "success"
       ? (file.size_bytes ? "Completed" : "Empty") : "Failed";
     row.insertCell().textContent = file.error ? `${status} · ${file.error}` : status;
     row.insertCell().textContent = file.filename ? `${file.size_bytes.toLocaleString()} B` : "—";
@@ -2894,15 +2896,9 @@ function renderReportCommands() {
     const overview = document.createElement("dl");
     overview.className = "result-summary report-device-overview";
     const device = report.device || {};
-    const versionResult = (report.outputs || []).find((item) =>
-      ["device_version", "checkpoint_version"].includes(item.command_id));
-    const versionFacts = versionResult?.structured_data?.[0] || {};
-    const versionNormalized = versionResult?.normalized_data || {};
-    const inventoryResult = (report.outputs || []).find((item) =>
-      ["hardware_inventory", "checkpoint_asset"].includes(item.command_id));
-    const inventoryFacts = inventoryResult?.normalized_data?.items?.find((item) => item.serial_number)
-      || inventoryResult?.normalized_data?.items?.[0]
-      || inventoryResult?.normalized_data || {};
+    const facts = report.identity || {};
+    const uptime = Number.isInteger(facts.uptime_seconds)
+      ? formatUptimeSeconds(facts.uptime_seconds) : facts.uptime;
     const collectedOutputs = report.outputs || [];
     const parserEligible = collectedOutputs.filter((item) =>
       item.parsing_status && item.parsing_status !== "skipped");
@@ -2912,19 +2908,20 @@ function renderReportCommands() {
       : "No verified parsers requested";
     for (const [label, value] of [
       ["Hostname", device.hostname], ["Management IP", device.management_ip],
-      ["Platform", device.platform], ["Model", device.device_type],
-      ["Collection profile", device.collection_profile],
-      ["Software version", versionNormalized.os_version || versionFacts.version || versionFacts.software_version || versionFacts.sw_version],
-      ["Build", versionNormalized.os_build || versionFacts.build],
-      ["Serial number", versionFacts.serial || inventoryFacts.serial_number],
-      ["Uptime", versionFacts.uptime],
-      ["Parser coverage", parserCoverage],
-      ["Collection", report.collection?.status], ["Transport", report.connection?.transport],
+      ["Platform", device.platform], ["Model", device.device_type || facts.model],
+      ...(facts.hostname && facts.hostname !== device.hostname ? [["Reported hostname", facts.hostname]] : []),
+      ...(device.collection_profile ? [["Collection profile", device.collection_profile]] : []),
+      ["Collection mode", titleCase(report.mode || "device_facts")],
+      ["Software version", facts.os_version], ["Build", facts.os_build],
+      ["Serial number", facts.serial_number], ["Uptime", uptime],
+      ...(report.outputs?.length ? [["Parser coverage", parserCoverage]] : []),
+      ["Collection", report.collection?.status],
+      ...(report.connection?.transport ? [["Transport", report.connection.transport]] : []),
     ]) {
       const item = document.createElement("div");
       const term = document.createElement("dt");
       const description = document.createElement("dd");
-      term.textContent = label; description.textContent = value || "Not collected";
+      term.textContent = label; description.textContent = value ?? "Not collected";
       item.append(term, description); overview.append(item);
     }
     elements.prophylaxisExplorerCommands.append(overview);
@@ -2996,12 +2993,32 @@ function renderReportCategories() {
   elements.prophylaxisExplorerCategories.replaceChildren(...buttons);
 }
 
+function savedDeviceFacts(run) {
+  return (run?.results || []).filter((item) =>
+    item.check === "device_facts" && item.status === "success" && item.device_id && item.facts);
+}
+
+function showSavedFacts(result) {
+  state.prophylaxisExplorerDevice = {
+    identity: result.facts, mode: "device_facts", collection: {status: result.status},
+    device: {hostname: result.device_name, management_ip: result.management_ip, platform: result.platform},
+  };
+  state.prophylaxisExplorerCategory = "overview";
+  renderReportCategories();
+  renderReportCommands();
+}
+
 async function loadReportDevice() {
   elements.prophylaxisExplorerCommands.replaceChildren();
   elements.prophylaxisExplorerCategories.replaceChildren();
   state.prophylaxisExplorerDevice = null;
   const deviceId = elements.prophylaxisExplorerDevice.value;
   if (!deviceId) return;
+  if (elements.prophylaxisExplorerReport.value === "device-facts") {
+    const saved = savedDeviceFacts(reportExplorerRun()).find((item) => String(item.device_id) === deviceId);
+    if (saved) showSavedFacts(saved);
+    return;
+  }
   setReportExplorerBusy(true);
   try {
     state.prophylaxisExplorerDevice = await apiRequest(
@@ -3022,7 +3039,22 @@ async function loadReportSummary() {
   elements.prophylaxisExplorerJson.download = "";
   elements.prophylaxisExplorerText.download = "";
   const artifact = elements.prophylaxisExplorerReport.value;
+  elements.prophylaxisExplorerJson.hidden = true;
+  elements.prophylaxisExplorerText.hidden = true;
+  elements.prophylaxisExplorerDevice.replaceChildren();
+  elements.prophylaxisExplorerSummary.replaceChildren();
   if (!artifact) return;
+  if (artifact === "device-facts") {
+    const run = reportExplorerRun();
+    const saved = savedDeviceFacts(run);
+    elements.prophylaxisExplorerDevice.replaceChildren(...saved.map((item) =>
+      new Option(`${item.device_name} · ${item.platform || "unknown platform"}`, item.device_id)));
+    elements.prophylaxisExplorerText.download = `${run.run_id}.txt`;
+    elements.prophylaxisExplorerText.href = `/api/prophylaxis/runs/${run.run_id}/report.txt`;
+    elements.prophylaxisExplorerText.hidden = false;
+    await loadReportDevice();
+    return;
+  }
   setReportExplorerBusy(true);
   try {
     const runId = elements.prophylaxisExplorerRun.value;
@@ -3035,6 +3067,8 @@ async function loadReportSummary() {
     elements.prophylaxisExplorerDevice.replaceChildren(...summary.devices.map((device) => new Option(
       `${device.hostname} · ${device.platform || "unknown platform"}`, device.netbox_id,
     )));
+    elements.prophylaxisExplorerJson.hidden = false;
+    elements.prophylaxisExplorerText.hidden = false;
     elements.prophylaxisExplorerJson.download = artifact;
     elements.prophylaxisExplorerText.download = `${runId}.txt`;
     elements.prophylaxisExplorerJson.href = `/api/prophylaxis/runs/${runId}/reports/${encodeURIComponent(artifact)}/download`;
@@ -3054,7 +3088,10 @@ async function selectExplorerRun() {
     const label = `${report.tenant} / ${report.site} · ${report.device_count} devices`;
     return new Option(part ? `${label} · Part ${part}` : label, report.artifact);
   }));
-  if (reports.length) await loadReportSummary();
+  if (savedDeviceFacts(run).length) {
+    elements.prophylaxisExplorerReport.add(new Option("Device facts · entire run", "device-facts"));
+  }
+  await loadReportSummary();
 }
 
 async function openReportExplorer() {
@@ -3067,7 +3104,7 @@ async function openReportExplorer() {
   setReportExplorerBusy(true);
   try {
     state.prophylaxisExplorerRuns = await apiRequest("/api/prophylaxis/runs?limit=50", { headers: prophylaxisHeaders() });
-    const runs = state.prophylaxisExplorerRuns.filter((run) => run.raw_reports?.length);
+    const runs = state.prophylaxisExplorerRuns.filter((run) => run.raw_reports?.length || savedDeviceFacts(run).length);
     elements.prophylaxisExplorerRun.replaceChildren(...runs.map((run) => new Option(
       `${runScope(run)} · ${run.started_at || run.created_at} · ${run.status} · ${run.run_id}`, run.run_id,
     )));
