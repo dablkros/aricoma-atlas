@@ -235,6 +235,7 @@ class CiscoRawDeviceReport(BaseModel):
     collection: CiscoRawCollectionSummary
     outputs: dict[str, CiscoRawCommandResult] = Field(default_factory=dict)
     ignored_commands: tuple[CiscoRawIgnoredCommand, ...] = ()
+    cisco_support: dict[str, str] | None = None
     nxos_window: dict[str, str | int | None] | None = None
     f5_window: dict[str, str | int | None] | None = None
     discovered_physical_interfaces: tuple[str, ...] = ()

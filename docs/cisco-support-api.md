@@ -89,7 +89,27 @@ Stabilné diagnostické stavy:
 HTTP 200 bez použiteľného produktového záznamu potvrdzuje API dostupnosť, nie
 pokrytie konkrétneho PID.
 
-## Identifikátory a zdroj dát
+## Browse reports a TXT pre Identity & inventory a Full Collection
+
+Pri novom zbere na Cisco zariadeniach Atlas uloží súhrn do Overview a do
+sekcie Cisco Support v report.txt. Stiahnutý JSON so surovým CLI ostáva
+v schéme 1.0. Otvorenie staršieho reportu nevolá Cisco a nemení jeho obsah.
+
+- Atlas vyberie jednoznačné šasi z úplného `show inventory`. PID overí voči
+  NetBox `device_type.part_number` alebo pri jeho absencii voči modelu.
+  Pre NX-OS akceptuje aj názov ako `Nexus 93360YC-FX2` pre `N9K-C93360YC-FX2`.
+  Ak je v NetBoxe serial, musí súhlasiť so šasi. Nezhoda preskočí dotazy.
+- Hardware EoX v5 používa presný PID šasi. Sériové číslo zostáva lokálne.
+  Software EoX v5 dostane verziu a podporovaný typ OS. Software Suggestion v2
+  dostane PID a verziu. Bez overiteľnej verzie sa vykoná iba Hardware EoX.
+- Pri `SSA_ERR_026` chýba záznam. Pri `SSA_ERR_022` s odkazom Cisco na
+  príručku NX-OS sa zobrazí odkaz bez odvodených dátumov. Žiadny z týchto
+  výsledkov nepotvrdzuje aktívnu podporu. Pri chybe jednej služby zostávajú
+  dostupné ostatné výsledky. Výpadok Cisco nemení výsledok zberu CLI.
+- Súhrn ukáže najviac päť záznamov na EoX dotaz a 20 označení odporúčaných
+  verzií. Tri bodky označujú skrátenie. Používa sa spoločná hodinová cache.
+
+## Identifikátory pre samostatné kontroly firmware_recommendation a eol_status
 
 Atlas použije NetBox ako zdroj požadovanej identity, ale externý lookup spustí
 až po porovnaní s identitou vyzbieranou zo zariadenia:
@@ -131,8 +151,7 @@ séria alebo používateľský popis nie sú platnou náhradou PID.
 
 Podporované Atlas Cisco platformy v tejto iterácii sú `cisco-ios`,
 `cisco-ios-xe`, `cisco-cbs`, `cisco-cbs250-350`, `cisco-nxos` a `cisco-asa`.
-NX-OS a ASA majú zatiaľ iba spoločný read-only identity collector potrebný pre
-inventár a lifecycle kontroly. CBS softvérový EoX dotaz bez OS typu môže vrátiť
+CBS softvérový EoX dotaz bez OS typu môže vrátiť
 širšiu množinu záznamov; chýbajúci alebo nejednoznačný záznam preto zostáva
 `UNKNOWN`, nikdy sa neinterpretuje ako podporovaná verzia.
 

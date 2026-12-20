@@ -5,6 +5,10 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
+from atlas.integrations.cisco_support import (
+    CiscoEoxResult, CiscoSoftwareSuggestion, CiscoSupportAPIError, CiscoSupportClient,
+)
+from atlas.integrations.cisco_support.client import NXOS_GUIDE
 from atlas.prophylaxis.nxos_logs import log_command, nxos_commands, nxos_manifest
 from atlas.prophylaxis.raw_export import export_device
 from atlas.vpn.prophylaxis_client import extended_collection
@@ -278,6 +282,79 @@ class NxosReports(unittest.TestCase):
         self.backend.execute.side_effect = ConnectionFailedError()
         result = self.collect([], "FAILED")
         self.assertEqual(result["collection_output"][0]["error"], "nxos_collector_connection_failed")
+
+    def test_identity_lifecycle_with_netbox_display_name(self):
+        support = self.service.cisco_support = Mock()
+        support.hardware_eox_by_pid.return_value = CiscoSupportClient._eox_result([{
+            "EOXRecord": [{"EOLProductID": "N3K-C31128PQ-10GE", "ProductBulletinNumber": "EOL13779",
+                           "EndOfSaleDate": {"value": "2022-02-25"},
+                           "LastDateOfSupport": {"value": "2027-02-28"}}],
+        }])
+        support.software_eox.return_value = CiscoEoxResult(())
+        support.software_suggestions.return_value = ()
+        device = fixtures.device(1, 9)
+        device["platform"]["slug"] = PLATFORM
+        device["device_type"] = {"manufacturer": {"slug": "cisco"}, "model": "Nexus 31128PQ-10GE"}
+        device["serial"] = "CHASSIS01"
+        self.netbox.get_prophylaxis_devices.return_value = [device]
+        self.bao.get_device_credentials.return_value = {"username": "unit", "password": "test"}
+        data = records()[:2]
+        data[1]["stdout"] = data[1]["stdout"].replace("C93360YC-FX2", "N3K-C31128PQ-10GE")
+        self.backend.execute.return_value = RawCollectorResult(
+            platform=PLATFORM, collector="cisco_raw", status="ok", data={"commands": data})
+        run = self.launch("tenants/9/runs")
+        self.assertEqual(run["status"], "COMPLETED")
+        txt = self.client.get(f"/api/prophylaxis/runs/{run['run_id']}/report.txt", headers=self.headers)
+        for value in ("2022-02-25", "2027-02-28", "EOL13779"):
+            self.assertIn(value, txt.text)
+        support.hardware_eox_by_pid.assert_called_once_with("N3K-C31128PQ-10GE")
+        support.software_eox.assert_called_once_with("10.4(5)", "NX-OS")
+
+    def test_cisco_lifecycle_browse_and_text(self):
+        support = self.service.cisco_support = Mock()
+        data = records()
+        pid = "N9K-C93360YC-FX2"
+        data[1]["stdout"] = data[1]["stdout"].replace("C93360YC-FX2", pid)
+        support.hardware_eox_by_pid.return_value = CiscoEoxResult((), "SSA_ERR_026")
+        support.software_eox.return_value = CiscoSupportClient._eox_result([{
+            "EOXRecord": [{"EOXError": {"ErrorID": "SSA_ERR_022", "ErrorDataValue": NXOS_GUIDE}}],
+        }])
+        support.software_suggestions.return_value = tuple(
+            CiscoSoftwareSuggestion(pid, "NX-OS", release, release, None, None, suggested)
+            for release, suggested in (("10.5(6)", True), ("10.6(4)", True), ("10.7(1)", False))
+        )
+        self.collect(data, "COMPLETED")
+        summary = self.client.get(self.member, headers=self.headers).json()["cisco_support"]
+        txt = self.client.get(self.member.split("/reports/")[0] + "/report.txt", headers=self.headers)
+        self.assertEqual(txt.status_code, 200)
+        for text in (txt.text, json.dumps(summary)):
+            for expected in (pid, "SSA_ERR_026", NXOS_GUIDE, "10.5(6)", "10.6(4)"):
+                self.assertIn(expected, text)
+            self.assertNotIn("10.7(1)", text)
+        support.hardware_eox_by_pid.assert_called_once_with(pid)
+        support.hardware_eox.assert_not_called()
+        support.software_eox.assert_called_once_with("10.4(5)", "NX-OS")
+        support.software_suggestions.assert_called_once_with(pid, "10.4(5)")
+
+    def test_cisco_failure_does_not_fail_collection(self):
+        support = self.service.cisco_support = Mock()
+        support.hardware_eox_by_pid.side_effect = CiscoSupportAPIError("connection_failed")
+        support.software_eox.return_value = CiscoEoxResult(())
+        support.software_suggestions.return_value = ()
+        self.collect(records(), "COMPLETED")
+        summary = self.client.get(self.member, headers=self.headers).json()["cisco_support"]
+        self.assertIn("cisco_connection_failed", summary["hardware_eox"])
+        self.assertIn("No EoX record", summary["software_eox"])
+        self.assertIn("cisco_pid_not_covered", summary["software_suggestion"])
+
+    def test_wrong_chassis_skips_support(self):
+        support = self.service.cisco_support = Mock()
+        data = records()
+        data[1]["stdout"] = data[1]["stdout"].replace("C93360YC-FX2", "N9K-C9999")
+        self.collect(data, "COMPLETED")
+        self.assertFalse(support.mock_calls)
+        summary = self.client.get(self.member, headers=self.headers).json()["cisco_support"]
+        self.assertIn("Skipped", summary["status"])
 
     def test_all_commands(self):
         data = records()

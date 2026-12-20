@@ -2910,6 +2910,7 @@ function renderReportCommands() {
     const facts = report.identity || {};
     const uptime = Number.isInteger(facts.uptime_seconds)
       ? formatUptimeSeconds(facts.uptime_seconds) : facts.uptime;
+    const support = report.cisco_support || {};
     const collectedOutputs = report.outputs || [];
     const parserEligible = collectedOutputs.filter((item) =>
       item.parsing_status && item.parsing_status !== "skipped");
@@ -2929,12 +2930,28 @@ function renderReportCommands() {
       ["Serial number", facts.serial_number], ["Uptime", uptime],
       ...(report.outputs?.length ? [["Parser coverage", parserCoverage]] : []),
       ["Collection", report.collection?.status],
+      ...[
+        ["Cisco Support", support.status], ["Chassis PID", support.pid],
+        ["Hardware EoX", support.hardware_eox], ["Software EoX", support.software_eox],
+        ["Software Suggestion", support.software_suggestion],
+      ].filter(([, value]) => value),
       ...(report.connection?.transport ? [["Transport", report.connection.transport]] : []),
     ]) {
       const item = document.createElement("div");
       const term = document.createElement("dt");
       const description = document.createElement("dd");
       term.textContent = label; description.textContent = value ?? "Not collected";
+      if (["Hardware EoX", "Software EoX", "Software Suggestion"].includes(label)) {
+        item.className = "report-support-row";
+      }
+      if (label === "Software EoX" && support.guide?.startsWith("https://www.cisco.com/")) {
+        const link = document.createElement("a");
+        link.href = support.guide;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "NX-OS lifecycle guide";
+        description.append(" · ", link);
+      }
       item.append(term, description); overview.append(item);
     }
     elements.prophylaxisExplorerCommands.append(overview);

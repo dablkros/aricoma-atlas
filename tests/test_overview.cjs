@@ -56,6 +56,18 @@ function overview() {
   assert.equal(overview()["Boot image"], "nxos.bin");
   assert.equal(overview()["Software version"], "10.4(5)");
   assert.equal(overview()["Parser coverage"], "2/2 parsed");
+  assert.equal(overview()["Hardware EoX"], undefined);
+  state.prophylaxisExplorerDevice.cisco_support = {
+    pid: "N9K-C93360YC-FX2", hardware_eox: "No EoX record (SSA_ERR_026)",
+    software_eox: "No dates (SSA_ERR_022)", software_suggestion: "10.5(6), 10.6(4)",
+    guide: "https://www.cisco.com/guide",
+  };
+  context.renderReportCommands();
+  assert.equal(overview()["Hardware EoX"], "No EoX record (SSA_ERR_026)");
+  assert.equal(overview()["Software Suggestion"], "10.5(6), 10.6(4)");
+  const sw = elements.prophylaxisExplorerCommands.children[0].children.find(
+    item => item.children[0].textContent === "Software EoX");
+  assert.equal(sw.children[1].children[1].href, "https://www.cisco.com/guide");
 })().catch(err => {console.error(err); process.exitCode = 1;});
 
 {

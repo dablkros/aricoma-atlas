@@ -126,6 +126,44 @@ class CiscoSupportClientTests(unittest.TestCase):
             [1, 2],
         )
 
+    def test_exact_pid_eox_and_cache(self):
+        requester = Mock()
+        pid = "N3K-C31128PQ-10GE"
+        requester.request.return_value = Response(payload={
+            "EOXRecord": [{"EOLProductID": pid, "ProductBulletinNumber": "EOL13779",
+                           "LastDateOfSupport": {"value": "2027-02-28"}}],
+        })
+        client = CiscoSupportClient(requester=requester)
+        client.authenticate = Mock(return_value=CiscoAccessToken("fixture-token", 3600))
+        service = CiscoSupportService(Mock(), client)
+        result = service.hardware_eox_by_pid(pid)
+        self.assertEqual(result.records[0].last_date_of_support, "2027-02-28")
+        self.assertIs(service.hardware_eox_by_pid(pid.lower()), result)
+        requester.request.assert_called_once()
+        self.assertTrue(requester.request.call_args.args[1].endswith("/EOXByProductID/1/" + pid))
+        for bad in (pid + "=", "*31128PQ*", "../test", "DIFFERENT"):
+            with self.assertRaises(CiscoSupportAPIError):
+                service.hardware_eox_by_pid(bad)
+
+    def test_nested_errors_are_not_lifecycle_records(self):
+        for code in ("SSA_ERR_026", "SSA_ERR_022"):
+            error = {"ErrorID": code, "ErrorDataValue": "https://example.invalid/private"}
+            result = CiscoSupportClient._eox_result([{"EOXRecord": [{"EOXError": error}]}])
+            self.assertEqual(result.records, ())
+            self.assertEqual(result.error_id, code)
+            self.assertIsNone(result.guide_url)
+        for code, reason in (("SSA_ERR_034", "authentication_failed"),
+                             ("SSA_ERR_036", "not_authorized"),
+                             ("SSA_ERR_021_Pid", "invalid_request")):
+            with self.assertRaises(CiscoSupportAPIError) as raised:
+                CiscoSupportClient._eox_result([{"EOXRecord": {"EOXError": {"ErrorID": code}}}])
+            self.assertEqual(raised.exception.reason, reason)
+        result = CiscoSupportClient._eox_result([{"EOXRecord": [
+            {"EOXError": {"ErrorID": "SSA_ERR_026"}},
+            {"ProductBulletinNumber": "EOL13779"},
+        ]}])
+        self.assertEqual(len(result.records), 1)
+
     def test_eox_serial_response_is_normalized_without_raw_payload(self):
         requester = Mock()
         requester.request.return_value = Response(payload={

@@ -605,6 +605,10 @@ class FileRunStore:
             for field, value in values.items():
                 if value is None or field == "outcome":
                     continue
+                if field == "context" and result.check in {"identity", "full_collection"}:
+                    value = {key: item for key, item in value.items() if not key.startswith("cisco_")}
+                    if not value:
+                        continue
                 if field == "sensors" and value:
                     for sensor in value:
                         sensor_outcome = sensor["outcome"]
@@ -741,6 +745,20 @@ class FileRunStore:
             for section in section_names:
                 entries = sections[section] or ("  - bez záznamu",)
                 lines.extend((f"  {section}:", *entries))
+
+            for result in results:
+                if result.check not in {"identity", "full_collection"}:
+                    continue
+                context = getattr(result.values, "context", {})
+                if any(key.startswith("cisco_") for key in context):
+                    lines.append("  Cisco Support:")
+                    for key, label in (
+                        ("status", "Status"), ("pid", "Chassis PID"), ("installed", "Installed"),
+                        ("hardware_eox", "Hardware EoX"), ("software_eox", "Software EoX"),
+                        ("guide", "Lifecycle guide"), ("software_suggestion", "Software Suggestion"),
+                    ):
+                        if value := context.get("cisco_" + key):
+                            lines.append(f"    {label}: {value}")
 
             device_charts = charts_by_device.get((device_id, device_name), ())
             if device_charts:

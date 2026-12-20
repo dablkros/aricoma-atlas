@@ -101,6 +101,12 @@ class CiscoSupportService:
             ),
         )
 
+    def hardware_eox_by_pid(self, product_id: str) -> CiscoEoxResult:
+        return self._cached(
+            ("hardware_eox_by_pid", product_id.casefold()),
+            lambda token: self.client.eox_by_pid(token, product_id),
+        )
+
     def hardware_eox(self, serial_number: str) -> CiscoEoxResult:
         return self._cached(
             ("hardware_eox", serial_number.casefold()),

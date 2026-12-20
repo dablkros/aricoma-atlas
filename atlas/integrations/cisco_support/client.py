@@ -1,6 +1,7 @@
 """Secret-safe HTTP boundary for Cisco Support APIs."""
 
 from dataclasses import dataclass, field
+import re
 from typing import Any
 from urllib.parse import quote
 
@@ -15,6 +16,14 @@ EOX_PROBE_URL = (
 SOFTWARE_COMPATIBLE_URL = (
     "https://apix.cisco.com/software/suggestion/v2/"
     "suggestions/compatible/productId/{product_id}"
+)
+EOX_PID_URL = (
+    "https://apix.cisco.com/supporttools/eox/rest/5/"
+    "EOXByProductID/{page_index}/{product_id}"
+)
+NXOS_GUIDE = (
+    "https://www.cisco.com/c/en/us/products/collateral/"
+    "ios-nx-os-software/nx-os-software/guide_c07-658595.html"
 )
 EOX_SERIAL_URL = (
     "https://apix.cisco.com/supporttools/eox/rest/5/"
@@ -77,6 +86,7 @@ class CiscoEoxRecord:
 class CiscoEoxResult:
     records: tuple[CiscoEoxRecord, ...]
     error_id: str | None = None
+    guide_url: str | None = None
 
 
 class CiscoSupportClient:
@@ -110,6 +120,7 @@ class CiscoSupportClient:
                 method,
                 url,
                 timeout=self.timeout,
+                allow_redirects=False,
                 **kwargs,
             )
         except requests.exceptions.SSLError:
@@ -285,13 +296,10 @@ class CiscoSupportClient:
     @classmethod
     def _eox_result(cls, payloads: list[dict]) -> CiscoEoxResult:
         records: list[CiscoEoxRecord] = []
-        error_id = None
+        error_id = guide_url = None
         for payload in payloads:
-            error = payload.get("EOXError")
-            if error is not None and not isinstance(error, dict):
+            if "EOXRecord" not in payload and not payload.get("EOXError"):
                 raise CiscoSupportAPIError("invalid_response")
-            if isinstance(error, dict):
-                error_id = cls._text(error.get("ErrorID")) or error_id
             rows = payload.get("EOXRecord", [])
             if rows is None:
                 rows = []
@@ -301,8 +309,27 @@ class CiscoSupportClient:
                 not isinstance(row, dict) for row in rows
             ):
                 raise CiscoSupportAPIError("invalid_response")
-            for row in rows:
-                records.append(CiscoEoxRecord(
+            for row in [payload, *rows]:
+                error = row.get("EOXError")
+                if error is not None and not isinstance(error, dict):
+                    raise CiscoSupportAPIError("invalid_response")
+                code = cls._text((error or {}).get("ErrorID"))
+                if code:
+                    if code == "SSA_ERR_034":
+                        raise CiscoSupportAPIError("authentication_failed")
+                    if code == "SSA_ERR_036":
+                        raise CiscoSupportAPIError("not_authorized")
+                    if code.casefold() == "ssa_err_021_pid":
+                        raise CiscoSupportAPIError("invalid_request")
+                    if code not in {"SSA_ERR_026", "SSA_ERR_022"}:
+                        raise CiscoSupportAPIError("unavailable")
+                    error_id = code
+                    if code == "SSA_ERR_022" and error.get("ErrorDataValue") == NXOS_GUIDE:
+                        guide_url = NXOS_GUIDE
+                    continue
+                if row is payload:
+                    continue
+                record = CiscoEoxRecord(
                     product_id=cls._text(row.get("EOLProductID")),
                     description=cls._text(row.get("ProductIDDescription")),
                     bulletin_number=cls._text(row.get("ProductBulletinNumber")),
@@ -321,24 +348,14 @@ class CiscoSupportClient:
                         row.get("LastDateOfSupport")
                     ),
                     updated_date=cls._date_text(row.get("UpdatedTimeStamp")),
-                ))
-        if not records and error_id:
-            if error_id == "SSA_ERR_034":
-                raise CiscoSupportAPIError("authentication_failed")
-            if error_id == "SSA_ERR_036":
-                raise CiscoSupportAPIError("not_authorized")
-            if error_id in {
-                "SSA_GENERIC_ERR",
-                "SSA_ERR_011",
-                "SSA_ERR_012",
-                "SSA_ERR_013",
-                "SSA_ERR_014",
-                "SSA_ERR_018",
-                "SSA_ERR_033",
-                "SSA_ERR_037",
-            }:
-                raise CiscoSupportAPIError("unavailable")
-        return CiscoEoxResult(tuple(records), error_id)
+                )
+                if not any((record.bulletin_number, record.end_of_sale_date,
+                            record.end_of_software_maintenance_date,
+                            record.end_of_security_support_date, record.last_date_of_support,
+                            record.announcement_date)):
+                    raise CiscoSupportAPIError("invalid_response")
+                records.append(record)
+        return CiscoEoxResult(tuple(records), error_id, guide_url)
 
     def _eox_pages(
         self,
@@ -364,6 +381,19 @@ class CiscoSupportClient:
             if page_index >= self._page_count(payload):
                 return self._eox_result(payloads)
             page_index += 1
+
+    def eox_by_pid(self, token: CiscoAccessToken, product_id: str) -> CiscoEoxResult:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", product_id):
+            raise CiscoSupportAPIError("invalid_request")
+        result = self._eox_pages(
+            token,
+            lambda page: EOX_PID_URL.format(page_index=page, product_id=product_id),
+            params={},
+        )
+        if any((row.product_id or "").casefold() != product_id.casefold()
+               for row in result.records):
+            raise CiscoSupportAPIError("invalid_response")
+        return result
 
     def eox_by_serial(
         self,

@@ -52,6 +52,9 @@ from atlas.prophylaxis.cisco_raw import (
     parse_command_output,
     site_artifact_name,
 )
+from atlas.prophylaxis.cisco_report import (
+    eox_summary, installed_release, suggestion_summary, verified_pid,
+)
 from atlas.prophylaxis.cisco_logs import enrich_cisco_log_results
 from automation.library import atlas_f5_tmsh as f5_tmsh
 from atlas.prophylaxis.checkpoint_raw import (
@@ -953,6 +956,15 @@ class DeviceFactsRunService:
                 "interface_discovery_status": interface_discovery_status,
                 "finished_at": finished_at.isoformat(),
             })
+            support = {}
+            if successful and platform in CISCO_LIFECYCLE_PLATFORMS and self.cisco_support is not None:
+                try:
+                    support = self._raw_cisco_support(report, device)
+                except Exception:
+                    # Optional enrichment must not discard a completed CLI collection.
+                    logger.warning("cisco_report_enrichment_failed", extra={"device_id": device_id})
+                    support = {"status": "Unavailable · cisco_report_enrichment_failed"}
+                report["cisco_support"] = support
             self._append_raw_device_report(report)
             if (f5 or nxos) and not successful:
                 return (self._check_error(
@@ -968,6 +980,7 @@ class DeviceFactsRunService:
             values = DiagnosticValues(
                 outcome=outcome,
                 reason_code=("command_errors_present" if real_failures else None),
+                context={f"cisco_{key}": value for key, value in support.items()},
                 summary=summary + (" with command-level errors" if real_failures else ""),
                 metrics={
                     "mode": mode,
@@ -1720,6 +1733,42 @@ class DeviceFactsRunService:
         ):
             return None
         return getattr(result.values, field)
+
+    def _raw_cisco_support(self, report, device):
+        pid = verified_pid(report, device)
+        if not pid:
+            return {"status": "Skipped · chassis identity not verified"}
+        platform = report["device"]["platform"]
+        release = installed_release(report)
+        result = {"pid": pid, "installed": release or "Not collected"}
+
+        def software_eox():
+            response = self.cisco_support.software_eox(release, CISCO_LIFECYCLE_OS_TYPES[platform])
+            if response.guide_url:
+                result["guide"] = response.guide_url
+            return eox_summary(response)
+
+        lookups = {
+            "hardware_eox": lambda: eox_summary(self.cisco_support.hardware_eox_by_pid(pid)),
+            "software_eox": software_eox,
+            "software_suggestion": lambda: suggestion_summary(
+                self._firmware_recommendation_values(pid, release)
+            ),
+        }
+        for key, lookup in lookups.items():
+            if not release and key != "hardware_eox":
+                result[key] = "Skipped · missing release"
+                continue
+            try:
+                result[key] = lookup()
+            except (DependencyError, CiscoSupportAPIError) as exc:
+                result[key] = "Unavailable · " + self._cisco_error_code(exc)
+                if isinstance(exc, DependencyError):
+                    result["status"] = result[key]
+                    break
+            except (TypeError, ValueError, AttributeError):
+                result[key] = "Unavailable · cisco_invalid_response"
+        return result
 
     def _cisco_lifecycle_results(
         self,
