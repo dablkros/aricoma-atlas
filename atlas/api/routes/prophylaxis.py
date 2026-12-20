@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from atlas.api.errors import AtlasError
 from atlas.api.operator_auth import require_operator
 from atlas.api.schemas.prophylaxis import ProphylaxisDeviceResponse
+from atlas.prophylaxis.nxos_logs import nxos_manifest
 from atlas.prophylaxis.f5_logs import build_manifest
 from atlas.prophylaxis.models import StoredCPUCheckResult
 from atlas.prophylaxis.overview import overview
@@ -68,10 +69,11 @@ def _report_summary(payload: dict) -> dict:
         counters["commands_successful"] += int(collection.get("successful") or 0)
         counters["commands_unsupported"] += int(collection.get("unsupported") or 0)
         counters["commands_failed"] += sum(int(collection.get(key) or 0) for key in ("permission_denied", "timeout", "error"))
-        if report.get("f5_window"):
+        if report.get("f5_window") or report.get("nxos_window"):
             skipped = sum(
                 row.get("reason_code") == "not_executed" or
-                (bool(report["f5_window"].get("error")) and row.get("command", "").startswith("show sys log "))
+                (bool((report.get("nxos_window") or {}).get("error")) and row.get("command") == "show logging logfile") or
+                (bool((report.get("f5_window") or {}).get("error")) and row.get("command", "").startswith("show sys log "))
                 for row in report.get("ignored_commands", [])
             )
             counters["commands_skipped"] += skipped
@@ -333,6 +335,7 @@ def prophylaxis_report_device(
         **{key: value for key, value in report.items() if key != "outputs"},
         "outputs": outputs,
         "identity": facts,
+        **({"weekly_logs": nxos_manifest(report, export_device(report))} if report.get("nxos_window") else {}),
         **({"weekly_logs": build_manifest(report, export_device(report))} if report.get("f5_window") else {}),
     }
 
@@ -419,7 +422,7 @@ def prophylaxis_report_download(
         except (KeyError, TypeError, ValueError, AttributeError):
             raise AtlasError(500, "prophylaxis_run_store_unavailable", "The report is unavailable") from None
         headers["Content-Disposition"] = f'attachment; filename="{artifact}"'
-        if any(report.get("f5_window") for report in site["devices"]):
+        if any(report.get("f5_window") or report.get("nxos_window") for report in site["devices"]):
             def encoded():
                 encoder = json.JSONEncoder(ensure_ascii=False, indent=2, allow_nan=False)
                 buffer = bytearray()

@@ -6,12 +6,14 @@
 - name: "Collect Cisco raw command: {{ atlas_raw_command }}"
   ansible.netcommon.cli_command:
     command: "{{ atlas_raw_command }}"
+  no_log: "{{ atlas_nxos_base | default(false) }}"
   register: atlas_raw_command_result
   changed_when: false
   failed_when: false
   ignore_unreachable: true
 
 - name: "Buffer Cisco raw command: {{ atlas_raw_command }}"
+  no_log: "{{ atlas_nxos_base | default(false) }}"
   ansible.builtin.set_fact:
     atlas_raw_command_results: >-
       {{ atlas_raw_command_results + [{

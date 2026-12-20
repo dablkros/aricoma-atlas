@@ -20,6 +20,7 @@ from atlas.prophylaxis.errors import (
     UnsupportedPlatformError,
 )
 from atlas.prophylaxis.evaluation import evaluate_uptime
+from atlas.prophylaxis.nxos_logs import nxos_commands
 from atlas.prophylaxis.f5_logs import collection_window, planned_logs
 from atlas.prophylaxis.models import (
     CheckId,
@@ -41,6 +42,8 @@ from atlas.prophylaxis.models import (
 from atlas.prophylaxis.charts import render_metric_svg
 from atlas.prophylaxis.cisco_raw import (
     CISCO_RAW_PLATFORMS,
+    CISCO_COMMAND_REGISTRY,
+    NXOS_BASE,
     CISCO_RAW_SCHEMA_VERSION,
     CiscoRawDeviceReport,
     cisco_raw_commands,
@@ -166,7 +169,7 @@ class DeviceFactsRunService:
         self._raw_device_reports: list[dict] = []
         self._active_run_id = None
         self._active_run_started_at: datetime | None = None
-        self._f5_site_windows = {}
+        self._site_windows = {}
 
     @staticmethod
     def _tenant(device: dict) -> tuple[int, str] | None:
@@ -297,7 +300,7 @@ class DeviceFactsRunService:
             with self._raw_report_lock:
                 self._active_run_id = None
                 self._active_run_started_at = None
-                self._f5_site_windows.clear()
+                self._site_windows.clear()
                 for report in self._raw_device_reports:
                     if "_weekly_stream" in report:
                         report["_weekly_stream"].close()
@@ -621,7 +624,7 @@ class DeviceFactsRunService:
         validated = CiscoRawDeviceReport.model_validate(report).model_dump(
             mode="json", exclude_none=True,
         )
-        if validated.get("f5_window") and self._active_run_id is not None:
+        if (validated.get("f5_window") or validated.get("nxos_window")) and self._active_run_id is not None:
             validated = self.store.stage_weekly_report(self._active_run_id, validated)
         with self._raw_report_lock:
             self._raw_device_reports.append(validated)
@@ -638,7 +641,9 @@ class DeviceFactsRunService:
         fortios = platform in FORTIOS_RAW_PLATFORMS
         f5 = platform == f5_tmsh.PLATFORM
         checkpoint = platform in CHECKPOINT_RAW_PLATFORMS
-        collection_profile = None
+        nxos = platform == "cisco-nxos" and mode == "full_collection"
+        nxos_specs = CISCO_COMMAND_REGISTRY.resolve(platform, mode) if nxos else ()
+        collection_profile = NXOS_BASE.name if nxos else None
         if checkpoint:
             try:
                 collection_profile = resolve_checkpoint_collection_profile(device)
@@ -652,19 +657,22 @@ class DeviceFactsRunService:
             CollectorId.CHECKPOINT_RAW if checkpoint else CollectorId.CISCO_RAW
         )
         window = None
-        if f5:
+        if (f5 or nxos) and mode == "full_collection":
+            site = device.get("site") or {}
+            site_id = site.get("id")
+            anchor = self._active_run_started_at or started_at
+            if type(site_id) is int and self._active_run_id is not None:
+                with self._raw_report_lock:
+                    if site_id not in self._site_windows:
+                        self._site_windows[site_id] = collection_window(self.netbox, device, anchor)
+                    window = self._site_windows[site_id]
+            else:
+                window = collection_window(self.netbox, device, anchor)
+        if nxos:
+            command_specs = nxos_commands(window.get("range"), plan=True)
+        elif f5:
             command_specs = f5_tmsh.PACKS[mode]
-            if mode == "full_collection":
-                site = device.get("site") or {}
-                site_id = site.get("id")
-                anchor = self._active_run_started_at or started_at
-                if type(site_id) is int and self._active_run_id is not None:
-                    with self._raw_report_lock:
-                        if site_id not in self._f5_site_windows:
-                            self._f5_site_windows[site_id] = collection_window(self.netbox, device, anchor)
-                        window = self._f5_site_windows[site_id]
-                else:
-                    window = collection_window(self.netbox, device, anchor)
+            if window:
                 command_specs += planned_logs(window)
         elif fortios:
             command_specs = (
@@ -709,7 +717,7 @@ class DeviceFactsRunService:
             "started_at": started_at.isoformat(),
         }
         if window:
-            report["f5_window"] = window
+            report["nxos_window" if nxos else "f5_window"] = window
         try:
             target = device_target(device)
             identity = self._raw_identity(
@@ -764,7 +772,8 @@ class DeviceFactsRunService:
                 telnet_fallback_port=telnet_fallback_port,
                 device_model=target.model,
                 raw_mode=mode,
-                **({"f5_log_range": window["range"]} if window and window.get("range") else {}),
+                **({("nxos_log_range" if nxos else "f5_log_range"): window["range"]}
+                   if window and window.get("range") else {}),
                 collection_profile=collection_profile,
             )
             if raw.status != "ok" or not isinstance(raw.data, dict):
@@ -798,6 +807,11 @@ class DeviceFactsRunService:
                 credentials[key] for key in ("password", "username")
                 if isinstance(credentials, dict) and isinstance(credentials.get(key), str)
             ) if f5 else ()
+            if nxos and isinstance(credentials, dict):
+                secret_values = tuple(
+                    credentials[k] for k in ("username", "password", "enable_password")
+                    if isinstance(credentials.get(k), str) and credentials[k]
+                )
             candidates_by_command = {
                 (candidate.get("command"), candidate.get("shell")): candidate
                 for candidate in raw_commands
@@ -819,9 +833,11 @@ class DeviceFactsRunService:
                         "command": command,
                         "started_at": utc_now().isoformat(),
                         "finished_at": utc_now().isoformat(),
-                        "message": "not_executed" if f5 else "collector did not return a command result",
+                        "message": "not_executed" if f5 or nxos else "collector did not return a command result",
                         "failed": True,
                     }
+                if nxos and nxos_specs[index].category == "logs" and window.get("error"):
+                    candidate = {"command": command, "failed": True, "message": window["error"]}
                 if f5:
                     if window and window.get("error") and command.startswith("show sys log "):
                         candidate = {"command": command, "failed": True, "message": window["error"]}
@@ -831,8 +847,14 @@ class DeviceFactsRunService:
                     candidate,
                     max_output_bytes=self.raw_command_max_bytes,
                     platform=target.platform,
+                    nxos_base=nxos, secrets=secret_values,
                 )
-                if f5:
+                if nxos:
+                    spec = nxos_specs[index]
+                    parsed = classified.model_copy(update={
+                        "command_id": spec.id, "category": spec.category, "parser_engine": "none",
+                    })
+                elif f5:
                     parsed = classified
                 elif checkpoint:
                     parsed = parse_checkpoint_command_output(
@@ -891,7 +913,7 @@ class DeviceFactsRunService:
             ]
             real_failures = counts["permission_denied"] + counts["timeout"] + counts["error"]
             successful = counts["success"] + counts["truncated"]
-            if f5:
+            if f5 or nxos:
                 successful = counts["success"]
                 real_failures = len(command_results) - successful
             finished_at = utc_now()
@@ -902,10 +924,10 @@ class DeviceFactsRunService:
                     "status": "connected",
                 },
                 "collection": {
-                    "status": ("failed" if f5 and not successful else
+                    "status": ("failed" if (f5 or nxos) and not successful else
                                "completed_with_errors" if real_failures else "completed"),
                     "total_commands": len(command_results),
-                    "attempted": len(raw_commands) if f5 else len(command_results),
+                    "attempted": len(raw_commands) if f5 or nxos else len(command_results),
                     "successful": successful,
                     "unsupported": counts["unsupported"],
                     "empty": counts["empty"],
@@ -921,7 +943,7 @@ class DeviceFactsRunService:
                 "finished_at": finished_at.isoformat(),
             })
             self._append_raw_device_report(report)
-            if f5 and not successful:
+            if (f5 or nxos) and not successful:
                 return (self._check_error(
                     device_id, name, management_ip, platform, mode, "failed", "all_commands_failed",
                 ),)

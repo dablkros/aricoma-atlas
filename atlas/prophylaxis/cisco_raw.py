@@ -18,6 +18,8 @@ from atlas.prophylaxis.cisco_registry import (
 RAW_SCHEMA_VERSION = "1.0"
 CISCO_RAW_SCHEMA_VERSION = RAW_SCHEMA_VERSION
 CISCO_COMMAND_REGISTRY = DEFAULT_CISCO_COMMAND_REGISTRY
+NXOS_BASE = CISCO_COMMAND_REGISTRY.catalog.raw_packs["cisco-nxos"]
+NXOS_LOG = "show logging logfile"  # planning label, never execute without bounds
 CISCO_RAW_PLATFORMS = CISCO_COMMAND_REGISTRY.platforms
 # Backwards-compatible derived views. The platform matrix itself lives only in YAML.
 CISCO_IDENTITY_COMMANDS = CISCO_COMMAND_REGISTRY.all_commands("identity")
@@ -232,6 +234,7 @@ class CiscoRawDeviceReport(BaseModel):
     collection: CiscoRawCollectionSummary
     outputs: dict[str, CiscoRawCommandResult] = Field(default_factory=dict)
     ignored_commands: tuple[CiscoRawIgnoredCommand, ...] = ()
+    nxos_window: dict[str, str | int | None] | None = None
     f5_window: dict[str, str | int | None] | None = None
     discovered_physical_interfaces: tuple[str, ...] = ()
     interface_discovery_status: Literal[
@@ -251,22 +254,26 @@ def _timestamp(value: object) -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _redact(text: str) -> str:
+def _redact(text: str, *, preserve_layout: bool = False) -> str:
     text = _PRIVATE_KEY_BLOCK.sub("<redacted-private-key>", text)
     lines = []
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    chunks = (text.splitlines(keepends=True) if preserve_layout else
+              text.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+    for line in chunks:
         redacted = line
         for pattern in _SECRET_LINES:
             match = pattern.match(redacted)
             if match:
-                redacted = f"{match.group(1)}<redacted>"
+                ending = line[len(line.rstrip("\r\n")):]
+                redacted = f"{match.group(1)}<redacted>{ending}"
                 break
         lines.append(redacted)
-    return "\n".join(lines).strip()
+    return "".join(lines) if preserve_layout else "\n".join(lines).strip()
 
 
 def classify_command_record(
     record: dict[str, Any], *, max_output_bytes: int, platform: str | None = None,
+    nxos_base: bool = False, secrets: tuple[str, ...] = (),
 ) -> CiscoRawCommandResult:
     command = str(record.get("command") or "")[:256]
     started = _timestamp(record.get("started_at"))
@@ -283,6 +290,25 @@ def classify_command_record(
     evidence = f"{message}\n{stdout if inspect_stdout else ''}".strip()
     common = dict(command=command, duration_ms=duration_ms,
                   started_at=started, finished_at=finished)
+    if nxos_base:
+        if message in {"not_executed", "missing_device_timezone", "invalid_device_timezone",
+                       "ambiguous_log_range", "invalid_date_range"}:
+            return CiscoRawCommandResult(**common, status="error", reason_code=message)
+        # Match CLI diagnostics, never historical syslog messages.
+        diagnostics = [line for line in stdout.splitlines() if re.match(
+            r"(?i)^\s*(?:%|syntax error|invalid (?:input|command)|permission denied|access denied|"
+            r"not authorized|not permitted|insufficient privilege|incomplete output|incomplete command|"
+            r"unexpected end of output|ambiguous command|unrecognized command|authorization denied|"
+            r"authorization failed|unsupported command|unknown command|error:|output (?:was )?truncated)", line)]
+        evidence = "\n".join([message, *diagnostics])
+        if re.search(r"(?im)^\s*(?:\x1b\[[0-9;]*m)*--+\s*more\s*--+|^\s*press (?:any key|space|return)", stdout):
+            return CiscoRawCommandResult(**common, status="error", reason_code="interactive_pagination")
+        if record.get("truncated") or re.search(r"(?i)incomplete output|unexpected end of output|output (?:was )?truncated", evidence):
+            return CiscoRawCommandResult(**common, status="error", reason_code="incomplete_output")
+        if re.search(r"(?i)access denied|authorization denied|not permitted|permission denied", evidence):
+            return CiscoRawCommandResult(**common, status="permission_denied", reason_code="permission_denied")
+        if re.search(r"(?i)syntax error|unsupported command", evidence):
+            return CiscoRawCommandResult(**common, status="unsupported", reason_code="unsupported_command")
     if platform == "f5-big-ip-tmos":
         # Diagnostic text in certificates must not override transport status.
         if message or record.get("failed"):
@@ -323,10 +349,18 @@ def classify_command_record(
         return CiscoRawCommandResult(**common, status="timeout", reason_code="command_timeout")
     if unsupported_pattern.search(evidence):
         return CiscoRawCommandResult(**common, status="unsupported", reason_code="unsupported_command")
+    if nxos_base and re.search(r"(?im)^\s*%?\s*error:", evidence):
+        return CiscoRawCommandResult(**common, status="error", reason_code="command_execution_error")
     if record.get("failed") is True or message:
         return CiscoRawCommandResult(**common, status="error", reason_code="command_execution_error")
-    cleaned = _redact(stdout if platform == "f5-big-ip-tmos" else _PROMPT_ONLY.sub("", stdout)).strip()
-    if not cleaned:
+    if nxos_base:
+        cleaned = _redact(stdout, preserve_layout=True)
+        for secret in sorted(set(secrets), key=len, reverse=True):
+            if secret:
+                cleaned = cleaned.replace(secret, "<redacted>")
+    else:
+        cleaned = _redact(stdout if platform == "f5-big-ip-tmos" else _PROMPT_ONLY.sub("", stdout)).strip()
+    if not cleaned.strip() or (nxos_base and _PROMPT_ONLY.fullmatch(cleaned)):
         return CiscoRawCommandResult(**common, status="empty", reason_code="empty_output")
     encoded = cleaned.encode("utf-8")
     if len(encoded) > max_output_bytes:

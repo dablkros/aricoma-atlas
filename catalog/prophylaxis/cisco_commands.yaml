@@ -11,6 +11,34 @@ platforms:
   - cisco-catalyst-1200
   - cisco-catalyst-1300
 
+# Ordered allow-list of existing definition IDs. Only full collection selects it.
+raw_packs:
+  cisco-nxos:
+    name: cisco-nxos-base
+    version: "1.0"
+    timeout_policy: ansible_command_timeout
+    mandatory: true
+    verification:
+      real_device_tested: true
+      tested_models: [C93360YC-FX2]
+      tested_os_versions: ["10.4(5)"]
+      evidence: [operator_manual_cli]
+    commands:
+      device_version: Software version and chassis identification
+      hardware_inventory: Installed components and serial numbers
+      nxos_modules: Module inventory and status
+      environment_status: Environmental sensors and power
+      memory_utilization: System resource usage
+      nxos_interface_brief: Interface overview
+      interface_error_counters: Interface error counters
+      nxos_port_channels: Port-channel membership
+      vlan_inventory: VLAN overview
+      spanning_tree: Spanning tree status
+      ha_status: Virtual port-channel status
+      routing_table: IP routing table
+      nxos_recent_logs: Last 168 hours in the device time zone (requires explicit bounds)
+      ntp_status: NTP peer status
+
 commands:
   - id: device_version
     category: device_identity
@@ -746,6 +774,9 @@ commands:
     priority: 340
     modes: [full_collection]
     variants:
+      - platforms: [cisco-nxos]
+        command: show vlan brief
+        parser: {engine: none}
       - platforms: [cisco-ios, cisco-ios-xe]
         command: show vlan brief
         parser:
@@ -760,6 +791,9 @@ commands:
     priority: 350
     modes: [full_collection]
     variants:
+      - platforms: [cisco-nxos]
+        command: show spanning-tree
+        parser: {engine: none}
       - platforms: [cisco-ios, cisco-ios-xe]
         command: show spanning-tree
         parser:
@@ -846,6 +880,9 @@ commands:
     priority: 510
     modes: [full_collection]
     variants:
+      - platforms: [cisco-nxos]
+        command: show ntp peer-status
+        parser: {engine: none}
       - platforms: [cisco-ios, cisco-ios-xe]
         command: show ntp associations
         parser: {engine: none}
@@ -891,3 +928,39 @@ commands:
           tested_models: [CBS350-12XT]
           tested_os_versions: [3.3.0.16]
           evidence: [tests/test_cisco_raw.py, user_device_capture_2026-11-12]
+
+  - id: nxos_modules
+    category: hardware_inventory
+    priority: 610
+    modes: [full_collection]
+    variants:
+      - platforms: [cisco-nxos]
+        command: show module
+        parser: {engine: none}
+
+  - id: nxos_interface_brief
+    category: interfaces
+    priority: 611
+    modes: [full_collection]
+    variants:
+      - platforms: [cisco-nxos]
+        command: show interface brief
+        parser: {engine: none}
+
+  - id: nxos_port_channels
+    category: etherchannel
+    priority: 612
+    modes: [full_collection]
+    variants:
+      - platforms: [cisco-nxos]
+        command: show port-channel summary
+        parser: {engine: none}
+
+  - id: nxos_recent_logs
+    category: logs
+    priority: 613
+    modes: [full_collection]
+    variants:
+      - platforms: [cisco-nxos]
+        command: show logging logfile
+        parser: {engine: none}

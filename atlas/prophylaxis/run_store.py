@@ -10,6 +10,8 @@ import tempfile
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from atlas.prophylaxis.nxos_logs import nxos_manifest
+from atlas.prophylaxis.raw_export import export_device
 from atlas.prophylaxis.f5_raw import f5_export
 from atlas.prophylaxis.f5_logs import build_manifest, planned_logs
 from automation.library.atlas_f5_tmsh import LOG_LIMIT, LOG_TYPES, PLATFORM
@@ -24,6 +26,7 @@ from atlas.prophylaxis.models import (
 from atlas.prophylaxis.run_models import ProphylaxisRawReport, ProphylaxisRun
 from atlas.prophylaxis.cisco_raw import (
     RAW_SCHEMA_VERSION,
+    NXOS_BASE,
     safe_slug,
     site_artifact_name,
 )
@@ -261,6 +264,12 @@ class FileRunStore:
                         for report, device in zip(members, export["devices"], strict=True):
                             if report.get("f5_window"):
                                 manifests.append(self._write_logs(directory, filename, report, device))
+                    for report in batch["devices"]:
+                        if report.get("nxos_window"):
+                            manifest = nxos_manifest(report, export_device(report))
+                            manifests.append(self._write_log_files(
+                                directory, filename, report, manifest, (manifest["files"][0]["command"],)
+                            ))
                     artifacts.append(ProphylaxisRawReport(
                         tenant=tenant_slug, site=site_slug, artifact=filename,
                         device_count=len(batch["devices"]),
@@ -306,12 +315,16 @@ class FileRunStore:
 
     def _write_logs(self, directory, artifact, report, device):
         manifest = build_manifest(report, device)
+        commands = planned_logs(report["f5_window"])
+        return self._write_log_files(directory, artifact, report, manifest, commands)
+
+    def _write_log_files(self, directory, artifact, report, manifest, commands):
         folder = directory / "logs"
         self._private_folder(folder)
         member = folder / str(manifest["device_id"])
         self._private_folder(member)
         manifest["artifact"] = artifact
-        for command, item in zip(planned_logs(report["f5_window"]), manifest["files"], strict=True):
+        for command, item in zip(commands, manifest["files"], strict=True):
             if item["filename"]:
                 self._atomic_write(member / item["filename"], report["outputs"][command]["stdout"])
         self._atomic_write(member / "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
@@ -337,7 +350,8 @@ class FileRunStore:
                     or data["artifact"] != artifact):
                 raise RunNotFoundError()
             files = {"manifest.json": manifest}
-            for item, kind in zip(data["files"], LOG_TYPES, strict=True):
+            kinds = ("logging",) if data.get("command_pack") == NXOS_BASE.name else LOG_TYPES
+            for item, kind in zip(data["files"], kinds, strict=True):
                 name = item["filename"]
                 if item["log_type"] != kind or name not in (None, f"{kind}.log"):
                     raise RunNotFoundError()

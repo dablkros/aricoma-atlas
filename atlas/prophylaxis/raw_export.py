@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 
+from atlas.prophylaxis.nxos_logs import nxos_commands
 from atlas.prophylaxis.f5_logs import planned_logs
 from atlas.prophylaxis.platforms import ANSIBLE_PLATFORMS, FORTIOS_SSH_PROFILE
 from automation.library.atlas_f5_tmsh import PACKS, PLATFORM
@@ -31,7 +32,17 @@ def export_device(report):
     device = report["device"]
     kind, platform, driver = _metadata(device)
     results = list(report["outputs"].values()) + list(report["ignored_commands"])
-    if platform == PLATFORM:
+    nxos = platform == "cisco-nxos" and bool(report.get("nxos_window"))
+    if nxos:
+        driver = "nxos"
+        by_command = {item["command"]: item for item in results}
+        commands = nxos_commands(report["nxos_window"].get("range"), plan=True)
+        if by_command:
+            results = [by_command.pop(cmd) for cmd in commands if cmd in by_command]
+            results.extend(by_command.values())
+        else:
+            results = [{"command": cmd} for cmd in commands]
+    elif platform == PLATFORM:
         # Keep the original F5 order and account for unexecuted commands.
         by_command = {item["command"]: item for item in results}
         commands = PACKS[report["mode"]]
@@ -56,11 +67,13 @@ def export_device(report):
         incomplete = item.get("truncated", False) or reason in {
             "output_limit_exceeded", "interactive_pagination", "incomplete_output",
         }
-        if status == "truncated" and platform == PLATFORM:
+        if status == "truncated" and (platform == PLATFORM or nxos):
             reason = "output_limit_exceeded"
         attempted = "started_at" in item and reason not in {
             "not_executed", "missing_device_timezone", "invalid_device_timezone", "ambiguous_log_range",
         } and not (command.startswith("show sys log ") and (report.get("f5_window") or {}).get("error"))
+        if nxos and command.startswith("show logging ") and report["nxos_window"].get("error"):
+            attempted = False
         output.append({
             "command": command,
             "status": status,

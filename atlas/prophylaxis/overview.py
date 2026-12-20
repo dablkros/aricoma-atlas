@@ -2,7 +2,7 @@
 
 import re
 
-from atlas.prophylaxis.cisco_raw import CISCO_RAW_PLATFORMS
+from atlas.prophylaxis.cisco_raw import CISCO_RAW_PLATFORMS, NXOS_BASE
 from automation.library.atlas_f5_tmsh import PLATFORM as F5
 
 
@@ -108,6 +108,8 @@ def _identity_fields(platform, command, item):
 def overview(report):
     """Project only complete identity commands. Do not modify the stored report."""
     platform = (report.get("device") or {}).get("platform")
+    if platform == "cisco-nxos" and report["device"].get("collection_profile") == NXOS_BASE.name:
+        return {}, report.get("outputs", {})
     facts, outputs = {}, {}
     for command, item in (report.get("outputs") or {}).items():
         outputs[command] = item

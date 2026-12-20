@@ -2846,7 +2846,9 @@ function renderWeeklyLogs(manifest, needle) {
   period.textContent = `${start} – ${end}${error ? " · " + error : ""}`;
   const note = document.createElement("p");
   note.className = "field-help";
-  note.textContent = "The interval is the requested window. Timestamps appear in file order, without a year. Coverage, retention and completeness are unverified.";
+  note.textContent = manifest.command_pack === "cisco-nxos-base"
+    ? "The interval is the requested window. Coverage, retention and completeness are unverified."
+    : "The interval is the requested window. Timestamps appear in file order, without a year. Coverage, retention and completeness are unverified.";
   panel.append(heading, period, note);
   const artifact = encodeURIComponent(elements.prophylaxisExplorerReport.value);
   const base = `/api/prophylaxis/runs/${manifest.run_id}/reports/${artifact}/devices/${manifest.device_id}/logs/`;
@@ -2875,7 +2877,7 @@ function renderWeeklyLogs(manifest, needle) {
       file.truncated ? "Incomplete" : file.status === "success" ? "Success" : "Failed";
     row.insertCell().textContent = file.error ? `${status} · ${file.error}` : status;
     const results = {no_matches: "No matching records", empty_output: "Empty output",
-      records_observed: "Records observed"};
+      records_observed: "Records observed", output_received: "Output received"};
     row.insertCell().textContent = results[file.query_result] || "Unknown";
     row.insertCell().textContent = file.first_timestamp_in_output
       ? `${file.first_timestamp_in_output} / ${file.last_timestamp_in_output}` : "—";
