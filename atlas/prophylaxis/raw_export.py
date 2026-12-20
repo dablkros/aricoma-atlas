@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 
+from atlas.prophylaxis.f5_logs import planned_logs
 from atlas.prophylaxis.platforms import ANSIBLE_PLATFORMS, FORTIOS_SSH_PROFILE
 from automation.library.atlas_f5_tmsh import PACKS, PLATFORM
 
@@ -26,7 +27,7 @@ def _metadata(device):
     return kind.get(platform, "unknown"), platform, driver
 
 
-def _device(report):
+def export_device(report):
     device = report["device"]
     kind, platform, driver = _metadata(device)
     results = list(report["outputs"].values()) + list(report["ignored_commands"])
@@ -34,6 +35,11 @@ def _device(report):
         # Keep the original F5 order and account for unexecuted commands.
         by_command = {item["command"]: item for item in results}
         commands = PACKS[report["mode"]]
+        if not report.get("f5_window") and report["mode"] == "full_collection":
+            # Before weekly collection, failed runs only planned the original 11 commands.
+            commands = commands[:10] + commands[-1:]
+        if report.get("f5_window"):
+            commands += planned_logs(report["f5_window"])
         if by_command:
             # Historical runs may have used a different command pack.
             results = [by_command.pop(cmd) for cmd in commands if cmd in by_command]
@@ -50,7 +56,11 @@ def _device(report):
         incomplete = item.get("truncated", False) or reason in {
             "output_limit_exceeded", "interactive_pagination", "incomplete_output",
         }
-        attempted = "started_at" in item and reason != "not_executed"
+        if status == "truncated" and platform == PLATFORM:
+            reason = "output_limit_exceeded"
+        attempted = "started_at" in item and reason not in {
+            "not_executed", "missing_device_timezone", "invalid_device_timezone", "ambiguous_log_range",
+        } and not (command.startswith("show sys log ") and (report.get("f5_window") or {}).get("error"))
         output.append({
             "command": command,
             "status": status,
@@ -84,7 +94,7 @@ def _device(report):
 
 
 def site_export(site, *, f5_only=False):
-    devices = [_device(report) for report in site["devices"]
+    devices = [export_device(report) for report in site["devices"]
                if not f5_only or report["device"].get("platform") == PLATFORM]
     if f5_only and not devices:
         return None

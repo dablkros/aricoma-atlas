@@ -22,6 +22,38 @@ FULL = IDENTITY + (
     "show cm sync-status",
     "show net interface",
     "list auth partition",
+    "show sys license",
+    "show sys software status",
+    "list sys provision",
+    "show sys performance all-stats historical",
+    "list sys ntp",
+    "list sys dns",
+    "show net trunk",
+    "list net trunk",
+    "show net route",
+    "show net arp",
+    "list net management-ip",
+    "list net management-route",
+    "cd /; list net vlan recursive",
+    "cd /; list net self recursive",
+    "cd /; list net route-domain recursive",
+    "show cm device",
+    "list cm device-group",
+    "show cm device-group",
+    "list cm traffic-group",
+    "show cm traffic-group",
+    "show cm traffic-group details",
+    "show cm traffic-group failover-objects",
+    "show sys ha-status",
+    "cd /; show ltm virtual recursive",
+    "cd /; show ltm virtual-address recursive",
+    "cd /; show ltm pool recursive members",
+    "cd /; show ltm node recursive",
+    "cd /; list ltm virtual recursive",
+    "cd /; list ltm pool recursive",
+    "cd /; list ltm node recursive",
+    "cd /; list ltm profile client-ssl recursive",
+    "cd /; list ltm profile server-ssl recursive",
     "cd /; list sys file ssl-cert recursive",
 )
 PACKS = {"identity": IDENTITY, "full_collection": FULL}
@@ -34,11 +66,40 @@ ERROR = re.compile(
 TRUNCATED = re.compile(r"(?i)output (?:was |has been )?truncated|truncated output")
 
 
+LOG_TYPES = ("ltm", "messages", "kernel", "tmm", "daemon", "audit", "security")
+LOG_LIMIT = 10 * 1024 * 1024
+RANGE_PART = r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}:[0-9]{2}:[0-9]{2}:[0-9]{2}"
+PRIVATE = re.compile(r"-----BEGIN [^-\n]*PRIVATE KEY-----.*?(?:-----END [^-\n]*PRIVATE KEY-----|\Z)", re.S)
+SECRET = re.compile(
+    r"(?im)(\b(?:passphrase|password|passwd|secret|registration[ \t]+key|"
+    r"authorization|api[-_]key|access[-_]token|token)\b[\x22']?[ \t]*(?:[:=][ \t]*|[ \t]+))[^\r\n]+"
+)
+
+
+def sanitize(text, secrets=()):
+    text = PRIVATE.sub("<redacted-private-key>", text)
+    text = SECRET.sub(r"\1<redacted>", text)
+    for value in sorted(filter(None, secrets), key=len, reverse=True):
+        text = text.replace(value, "<redacted>")
+    return text
+
+
+def log_commands(date_range):
+    if not date_range:
+        return ()
+    if not re.fullmatch(RANGE_PART + "--" + RANGE_PART, date_range):
+        raise ValueError("invalid log range")
+    end, start = [datetime.strptime(part, "%m/%d/%Y:%H:%M:%S") for part in date_range.split("--")]
+    if not 165 <= (end - start).total_seconds() / 3600 <= 171:
+        raise ValueError("invalid log range")
+    return tuple(f"show sys log {kind} range {date_range}" for kind in LOG_TYPES)
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def drain(channel, limit, deadline):
+def drain(channel, limit, deadline, *, log=False):
     streams = (bytearray(), bytearray())
     readers = ((channel.recv_ready, channel.recv),
                (channel.recv_stderr_ready, channel.recv_stderr))
@@ -55,9 +116,16 @@ def drain(channel, limit, deadline):
                 received = True
                 start = max(0, len(buf) - 128)
                 buf.extend(block)
-                if PAGER.search(buf, start):
+                if PAGER.search(buf, start) and (not log or re.search(
+                    rb"(?im)^(?:[\x08\x1b\[0-9;Km \t]*)(?:--+\s*more\s*--+|press\s+(?:any key|enter|return|space|<space>)|\(END\)|more:\s*<space>)",
+                    buf, 0,
+                )):
                     return {"message": "interactive_pagination"}
                 if len(buf) > limit:
+                    if log and buf is streams[0]:
+                        # Omit an unfinished line so a split secret is never published.
+                        end = buf.rfind(b"\n", 0, limit) + 1
+                        return {"stdout": buf[:end].decode("utf-8"), "truncated": True}
                     return {"message": "output_limit_exceeded"}
         if received:
             continue
@@ -67,7 +135,17 @@ def drain(channel, limit, deadline):
 
     rc = channel.recv_exit_status()
     stdout, stderr = (buf.decode("utf-8") for buf in streams)
+    # Historical messages are log data, even when they describe failures.
     evidence = stdout + "\n" + stderr
+    if log:
+        evidence = stderr + "\n" + "\n".join(
+            line for line in stdout.splitlines()
+            if re.match(r"(?i)^\s*(?:syntax error|permission denied|access denied|"
+                        r"invalid date|unexpected argument|invalid command|unknown command|"
+                        r"output (?:was |has been )?truncated|error:|[0-9a-f]{8}:\d+:)", line)
+        )
+        if re.search(r"(?im)^\s*(?:syntax error:\s*)?invalid date", evidence):
+            return {"message": "invalid_date_range"}
     if DENIED.search(evidence):
         return {"message": "permission denied"}
     if TRUNCATED.search(evidence):
@@ -76,7 +154,9 @@ def drain(channel, limit, deadline):
         return {"message": "tmsh_error"}
     if rc == -1 or not channel.eof_received:
         return {"message": "incomplete_output"}
-    if rc or stderr.strip():
+    warnings_only = all(re.match(r"(?i)^warning[: ]", line.strip())
+                        for line in stderr.splitlines() if line.strip())
+    if rc or not warnings_only:
         return {"message": "command_execution_error"}
     return {"stdout": stdout}
 
@@ -99,7 +179,7 @@ def execute(transport, command, timeout, limit, secrets):
             timer.start()
             try:
                 channel.exec_command(command)
-                record.update(drain(channel, limit, deadline))
+                record.update(drain(channel, limit, deadline, log=command.startswith("show sys log ")))
             finally:
                 timer.cancel()
                 timer.join()
@@ -115,15 +195,17 @@ def execute(transport, command, timeout, limit, secrets):
         record.pop("stdout", None)
         record["failed"] = True
     else:
-        for secret in sorted(filter(None, secrets), key=len, reverse=True):
-            record["stdout"] = record["stdout"].replace(secret, "<redacted>")
+        record["stdout"] = sanitize(record["stdout"], secrets)
     record["finished_at"] = now()
     return record
 
 
-def collect(p):
+def collect(p, emit=None):
     import paramiko
 
+    commands = PACKS[p["mode"]]
+    if p["mode"] == "full_collection":
+        commands += log_commands(p.get("log_range"))
     with paramiko.SSHClient() as client:
         client.set_missing_host_key_policy(paramiko.RejectPolicy())
         try:
@@ -143,11 +225,16 @@ def collect(p):
             # SSHClient.connect may return after partial password authentication.
             raise paramiko.ssh_exception.PartialAuthentication([])
         records = []
-        for command in PACKS[p["mode"]]:
+        for command in commands:
             if not transport.is_active():
                 break
-            records.append(execute(transport, command, p["command_timeout"],
-                                   p["max_bytes"], (p["password"], p["username"])))
+            limit = LOG_LIMIT if command.startswith("show sys log ") else min(p["max_bytes"], 1048576)
+            record = execute(transport, command, p["command_timeout"], limit,
+                             (p["password"], p["username"]))
+            if emit is None:
+                records.append(record)
+            else:
+                emit(record)
         return records
 
 
@@ -176,13 +263,27 @@ def main():
         "password": {"required": True, "no_log": True},
         "known_hosts_path": {"type": "path", "required": True},
         "mode": {"choices": list(PACKS), "required": True},
+        "log_range": {"type": "str", "default": ""},
         "connect_timeout": {"type": "int", "required": True},
         "command_timeout": {"type": "int", "required": True},
         "max_bytes": {"type": "int", "required": True},
         "result_path": {"type": "path", "required": True},
     })
     try:
-        records = collect(module.params)
+        fd = os.open(module.params["result_path"], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write('{"commands":[')
+            first = True
+
+            def emit(record):
+                nonlocal first
+                if not first:
+                    handle.write(",")
+                json.dump(record, handle, ensure_ascii=False)
+                first = False
+
+            collect(module.params, emit)
+            handle.write("]}")
     except paramiko.BadHostKeyException:
         module.fail_json(msg="bad host key")
     except paramiko.AuthenticationException as exc:
@@ -194,9 +295,6 @@ def main():
         module.fail_json(msg="host key verification failed" if unknown else "ssh negotiation failed")
     except (OSError, EOFError):
         module.fail_json(msg="could not connect to device")
-    fd = os.open(module.params["result_path"], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump({"commands": records}, handle)
     module.exit_json(changed=False, result_file_written=True)
 
 

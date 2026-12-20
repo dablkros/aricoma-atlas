@@ -150,7 +150,8 @@ class CiscoRawCommandResult(BaseModel):
     @model_validator(mode="after")
     def validate_payload(self):
         if self.status in {"success", "truncated"}:
-            if not self.stdout or self.reason_code is not None:
+            empty_log = self.command.startswith("show sys log ") and self.stdout == ""
+            if (not self.stdout and not empty_log) or self.reason_code is not None:
                 raise ValueError("usable command output requires stdout only")
         elif self.stdout is not None or not self.reason_code:
             raise ValueError("ignored command requires only a safe reason code")
@@ -231,6 +232,7 @@ class CiscoRawDeviceReport(BaseModel):
     collection: CiscoRawCollectionSummary
     outputs: dict[str, CiscoRawCommandResult] = Field(default_factory=dict)
     ignored_commands: tuple[CiscoRawIgnoredCommand, ...] = ()
+    f5_window: dict[str, str | int | None] | None = None
     discovered_physical_interfaces: tuple[str, ...] = ()
     interface_discovery_status: Literal[
         "not_requested", "success", "empty", "failed", "limited"
@@ -293,9 +295,24 @@ def classify_command_record(
                 "not_executed": ("error", "not_executed"),
                 "ssh_channel_failed": ("error", "ssh_channel_failed"),
                 "tmsh_error": ("error", "tmsh_error"),
+                "missing_device_timezone": ("error", "missing_device_timezone"),
+                "invalid_device_timezone": ("error", "invalid_device_timezone"),
+                "invalid_date_range": ("error", "invalid_date_range"),
+                "ambiguous_log_range": ("error", "ambiguous_log_range"),
             }
             status, code = safe.get(message, ("error", "command_execution_error"))
             return CiscoRawCommandResult(**common, status=status, reason_code=code)
+        if command.startswith("show sys log "):
+            from automation.library.atlas_f5_tmsh import LOG_LIMIT
+            if not isinstance(raw_stdout, str):
+                return CiscoRawCommandResult(**common, status="error", reason_code="incomplete_output")
+            cleaned = stdout
+            encoded = cleaned.encode("utf-8")
+            truncated = bool(record.get("truncated")) or len(encoded) > LOG_LIMIT
+            if len(encoded) > LOG_LIMIT:
+                cleaned = encoded[:LOG_LIMIT].decode("utf-8", errors="ignore")
+            return CiscoRawCommandResult(**common, status="truncated" if truncated else "success",
+                                         stdout=cleaned, truncated=truncated)
         evidence = ""
     permission_pattern = _FORTIOS_PERMISSION if platform == "fortios" else _PERMISSION
     unsupported_pattern = _FORTIOS_UNSUPPORTED if platform == "fortios" else _UNSUPPORTED

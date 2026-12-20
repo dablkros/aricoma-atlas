@@ -2835,12 +2835,61 @@ async function loadRawCommand(button, pre, command) {
   }
 }
 
+function renderWeeklyLogs(manifest, needle) {
+  const panel = document.createElement("section");
+  panel.className = "report-command";
+  const {start, end, device_timezone: zone, error} = manifest.collection_window;
+  const heading = document.createElement("strong");
+  heading.textContent = `${manifest.hostname} · 168 hours · ${zone || "Time zone unavailable"}`;
+  const period = document.createElement("p");
+  period.textContent = `${start} – ${end}${error ? " · " + error : ""}`;
+  panel.append(heading, period);
+  const artifact = encodeURIComponent(elements.prophylaxisExplorerReport.value);
+  const base = `/api/prophylaxis/runs/${manifest.run_id}/reports/${artifact}/devices/${manifest.device_id}/logs/`;
+  function download(name, label) {
+    const link = document.createElement("a");
+    link.className = "button button-secondary";
+    link.href = base + encodeURIComponent(name);
+    link.download = `${manifest.device_id}-${name}`;
+    link.textContent = label;
+    link.addEventListener("click", downloadProtectedReport);
+    return link;
+  }
+  const table = document.createElement("table");
+  const header = table.createTHead().insertRow();
+  for (const label of ["Log", "Status", "Size", "File"]) {
+    const cell = document.createElement("th");
+    cell.textContent = label;
+    header.append(cell);
+  }
+  const body = table.createTBody();
+  for (const file of manifest.files) {
+    if (needle && !file.log_type.includes(needle)) continue;
+    const row = body.insertRow();
+    row.insertCell().textContent = file.log_type;
+    const status = file.truncated ? "Truncated" : file.status === "success"
+      ? (file.size_bytes ? "Completed" : "Empty") : "Failed";
+    row.insertCell().textContent = file.error ? `${status} · ${file.error}` : status;
+    row.insertCell().textContent = file.filename ? `${file.size_bytes.toLocaleString()} B` : "—";
+    const action = row.insertCell();
+    if (file.filename) action.append(download(file.filename, "Download"));
+    else action.textContent = "—";
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "table-wrap";
+  wrap.append(table);
+  panel.append(wrap, download("logs.zip", "Download all logs (.zip)"),
+    download("manifest.json", "Download manifest"));
+  elements.prophylaxisExplorerCommands.append(panel);
+}
+
 function renderReportCommands() {
   const report = state.prophylaxisExplorerDevice;
   elements.prophylaxisExplorerCommands.replaceChildren();
   if (!report) return;
   const category = state.prophylaxisExplorerCategory;
   const needle = elements.prophylaxisExplorerFilter.value.trim().toLowerCase();
+  if (category === "weekly_logs") return renderWeeklyLogs(report.weekly_logs, needle);
   if (category === "overview") {
     const overview = document.createElement("dl");
     overview.className = "result-summary report-device-overview";
@@ -2931,6 +2980,7 @@ function renderReportCommands() {
 function renderReportCategories() {
   const device = state.prophylaxisExplorerDevice;
   const categories = ["overview", ...new Set((device?.outputs || []).map((item) => item.category).filter(Boolean))];
+  if (device?.weekly_logs) categories.push("weekly_logs");
   if (device?.ignored_commands?.length) categories.push("unsupported");
   const buttons = categories.map((category) => {
     const button = document.createElement("button");
@@ -2947,6 +2997,9 @@ function renderReportCategories() {
 }
 
 async function loadReportDevice() {
+  elements.prophylaxisExplorerCommands.replaceChildren();
+  elements.prophylaxisExplorerCategories.replaceChildren();
+  state.prophylaxisExplorerDevice = null;
   const deviceId = elements.prophylaxisExplorerDevice.value;
   if (!deviceId) return;
   setReportExplorerBusy(true);
@@ -2963,6 +3016,9 @@ async function loadReportDevice() {
 }
 
 async function loadReportSummary() {
+  elements.prophylaxisExplorerCommands.replaceChildren();
+  elements.prophylaxisExplorerCategories.replaceChildren();
+  state.prophylaxisExplorerDevice = null;
   elements.prophylaxisExplorerJson.download = "";
   elements.prophylaxisExplorerText.download = "";
   const artifact = elements.prophylaxisExplorerReport.value;
@@ -2993,9 +3049,11 @@ async function loadReportSummary() {
 async function selectExplorerRun() {
   const run = reportExplorerRun();
   const reports = run?.raw_reports || [];
-  elements.prophylaxisExplorerReport.replaceChildren(...reports.map((report) => new Option(
-    `${report.tenant} / ${report.site} · ${report.device_count} devices`, report.artifact,
-  )));
+  elements.prophylaxisExplorerReport.replaceChildren(...reports.map((report) => {
+    const part = report.artifact.match(/-part-(\d+)Z\.json$/)?.[1];
+    const label = `${report.tenant} / ${report.site} · ${report.device_count} devices`;
+    return new Option(part ? `${label} · Part ${part}` : label, report.artifact);
+  }));
   if (reports.length) await loadReportSummary();
 }
 
@@ -3027,12 +3085,12 @@ async function downloadProtectedReport(event) {
   event.preventDefault();
   try {
     const target = event.currentTarget;
-    const json = target === elements.prophylaxisExplorerJson;
     const filename = target.download;
-    if (!filename || !filename.endsWith(json ? ".json" : ".txt")) throw new Error("download_failed");
+    const mime = {json: "application/json", txt: "text/plain", log: "text/plain", zip: "application/zip"}[filename?.split(".").pop()];
+    if (!mime) throw new Error("download_failed");
     const response = await fetch(target.href, { headers: prophylaxisHeaders() });
     const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
-    if (!response.ok || type !== (json ? "application/json" : "text/plain")) throw new Error("download_failed");
+    if (!response.ok || type !== mime) throw new Error("download_failed");
     const url = URL.createObjectURL(await response.blob());
     const link = document.createElement("a");
     link.href = url;

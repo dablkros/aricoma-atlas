@@ -1,0 +1,70 @@
+"""Weekly F5 collection metadata. No interpretation of log contents."""
+
+from datetime import timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from atlas.services.errors import DependencyError
+from automation.library.atlas_f5_tmsh import LOG_TYPES, log_commands
+
+
+def collection_window(netbox, device, started_at):
+    # Anchor every member to the run start, including jobs queued behind MFA.
+    end = started_at.astimezone(timezone.utc).replace(microsecond=0)
+    start = end - timedelta(hours=168)
+    window = {"start": start.isoformat().replace("+00:00", "Z"),
+              "end": end.isoformat().replace("+00:00", "Z"),
+              "lookback_hours": 168, "device_timezone": None}
+    site = device.get("site") or {}
+    name = site.get("time_zone")
+    if not name and type(site.get("id")) is int:
+        try:
+            detail = netbox.get(f"/api/dcim/sites/{site['id']}/")
+        except DependencyError:
+            detail = None
+        if isinstance(detail, dict):
+            name = detail.get("time_zone")
+    if not isinstance(name, str) or not name.strip():
+        return {**window, "error": "missing_device_timezone"}
+    try:
+        zone = ZoneInfo(name.strip())
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return {**window, "error": "invalid_device_timezone"}
+    window["device_timezone"] = zone.key
+    dates = []
+    for instant in (end, start):
+        local = instant.astimezone(zone)
+        # TMSH cannot specify an offset for a repeated local hour.
+        if local.replace(fold=0).utcoffset() != local.replace(fold=1).utcoffset():
+            return {**window, "error": "ambiguous_log_range"}
+        dates.append(f"{local.month}/{local.day}/{local:%Y:%H:%M:%S}")
+    date_range = "--".join(dates)
+    try:
+        log_commands(date_range)
+    except ValueError:
+        return {**window, "error": "invalid_date_range"}
+    return {**window, "range": date_range}
+
+
+def planned_logs(window):
+    if window.get("range"):
+        return log_commands(window["range"])
+    # These are labels for skipped results only. Never pass them to SSH.
+    return tuple(f"show sys log {kind}" for kind in LOG_TYPES)
+
+
+def build_manifest(report, exported):
+    window = report["f5_window"]
+    metadata = {k: v for k, v in window.items() if k != "range"}
+    files = []
+    results = {item["command"]: item for item in exported["collection_output"]}
+    for kind, command in zip(LOG_TYPES, planned_logs(window), strict=True):
+        item = results[command]
+        content = item["raw_cli"]
+        files.append({
+            "log_type": kind, "filename": f"{kind}.log" if content is not None else None,
+            "size_bytes": len(content.encode("utf-8")) if content is not None else 0,
+            **{key: item[key] for key in ("status", "timestamp_start", "timestamp_end",
+                                          "duration_ms", "truncated", "error")},
+        })
+    return {"run_id": report["run_id"], "device_id": report["device"]["netbox_id"],
+            "hostname": exported["hostname"], "collection_window": metadata, "files": files}

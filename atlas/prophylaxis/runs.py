@@ -20,6 +20,7 @@ from atlas.prophylaxis.errors import (
     UnsupportedPlatformError,
 )
 from atlas.prophylaxis.evaluation import evaluate_uptime
+from atlas.prophylaxis.f5_logs import collection_window, planned_logs
 from atlas.prophylaxis.models import (
     CheckId,
     CollectionStatus,
@@ -165,6 +166,7 @@ class DeviceFactsRunService:
         self._raw_device_reports: list[dict] = []
         self._active_run_id = None
         self._active_run_started_at: datetime | None = None
+        self._f5_site_windows = {}
 
     @staticmethod
     def _tenant(device: dict) -> tuple[int, str] | None:
@@ -295,6 +297,10 @@ class DeviceFactsRunService:
             with self._raw_report_lock:
                 self._active_run_id = None
                 self._active_run_started_at = None
+                self._f5_site_windows.clear()
+                for report in self._raw_device_reports:
+                    if "_weekly_stream" in report:
+                        report["_weekly_stream"].close()
                 self._raw_device_reports = []
 
     def _device_failure_results(
@@ -615,6 +621,8 @@ class DeviceFactsRunService:
         validated = CiscoRawDeviceReport.model_validate(report).model_dump(
             mode="json", exclude_none=True,
         )
+        if validated.get("f5_window") and self._active_run_id is not None:
+            validated = self.store.stage_weekly_report(self._active_run_id, validated)
         with self._raw_report_lock:
             self._raw_device_reports.append(validated)
 
@@ -643,8 +651,21 @@ class DeviceFactsRunService:
             CollectorId.FORTIOS_RAW if fortios else
             CollectorId.CHECKPOINT_RAW if checkpoint else CollectorId.CISCO_RAW
         )
+        window = None
         if f5:
             command_specs = f5_tmsh.PACKS[mode]
+            if mode == "full_collection":
+                site = device.get("site") or {}
+                site_id = site.get("id")
+                anchor = self._active_run_started_at or started_at
+                if type(site_id) is int and self._active_run_id is not None:
+                    with self._raw_report_lock:
+                        if site_id not in self._f5_site_windows:
+                            self._f5_site_windows[site_id] = collection_window(self.netbox, device, anchor)
+                        window = self._f5_site_windows[site_id]
+                else:
+                    window = collection_window(self.netbox, device, anchor)
+                command_specs += planned_logs(window)
         elif fortios:
             command_specs = (
                 FORTIOS_FULL_COMMANDS
@@ -687,6 +708,8 @@ class DeviceFactsRunService:
             "ignored_commands": [],
             "started_at": started_at.isoformat(),
         }
+        if window:
+            report["f5_window"] = window
         try:
             target = device_target(device)
             identity = self._raw_identity(
@@ -741,6 +764,7 @@ class DeviceFactsRunService:
                 telnet_fallback_port=telnet_fallback_port,
                 device_model=target.model,
                 raw_mode=mode,
+                **({"f5_log_range": window["range"]} if window and window.get("range") else {}),
                 collection_profile=collection_profile,
             )
             if raw.status != "ok" or not isinstance(raw.data, dict):
@@ -770,6 +794,10 @@ class DeviceFactsRunService:
                 interface_discovery_status = raw_discovery_status
 
             command_results = []
+            secret_values = tuple(
+                credentials[key] for key in ("password", "username")
+                if isinstance(credentials, dict) and isinstance(credentials.get(key), str)
+            ) if f5 else ()
             candidates_by_command = {
                 (candidate.get("command"), candidate.get("shell")): candidate
                 for candidate in raw_commands
@@ -794,6 +822,11 @@ class DeviceFactsRunService:
                         "message": "not_executed" if f5 else "collector did not return a command result",
                         "failed": True,
                     }
+                if f5:
+                    if window and window.get("error") and command.startswith("show sys log "):
+                        candidate = {"command": command, "failed": True, "message": window["error"]}
+                    elif isinstance(candidate.get("stdout"), str):
+                        candidate = {**candidate, "stdout": f5_tmsh.sanitize(candidate["stdout"], secret_values)}
                 classified = classify_command_record(
                     candidate,
                     max_output_bytes=self.raw_command_max_bytes,
