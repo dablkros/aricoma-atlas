@@ -2844,7 +2844,10 @@ function renderWeeklyLogs(manifest, needle) {
   heading.textContent = `${manifest.hostname} · 168 hours · ${zone || "Time zone unavailable"}`;
   const period = document.createElement("p");
   period.textContent = `${start} – ${end}${error ? " · " + error : ""}`;
-  panel.append(heading, period);
+  const note = document.createElement("p");
+  note.className = "field-help";
+  note.textContent = "The interval is the requested window. Timestamps appear in file order, without a year. Coverage, retention and completeness are unverified.";
+  panel.append(heading, period, note);
   const artifact = encodeURIComponent(elements.prophylaxisExplorerReport.value);
   const base = `/api/prophylaxis/runs/${manifest.run_id}/reports/${artifact}/devices/${manifest.device_id}/logs/`;
   function download(name, label) {
@@ -2858,7 +2861,7 @@ function renderWeeklyLogs(manifest, needle) {
   }
   const table = document.createElement("table");
   const header = table.createTHead().insertRow();
-  for (const label of ["Log", "Status", "Size", "File"]) {
+  for (const label of ["Log", "Execution", "Result", "First / last timestamp", "Size", "File"]) {
     const cell = document.createElement("th");
     cell.textContent = label;
     header.append(cell);
@@ -2869,9 +2872,13 @@ function renderWeeklyLogs(manifest, needle) {
     const row = body.insertRow();
     row.insertCell().textContent = file.log_type;
     const status = error || file.error === "not_executed" ? "Skipped" :
-      file.truncated ? "Truncated" : file.status === "success"
-      ? (file.size_bytes ? "Completed" : "Empty") : "Failed";
+      file.truncated ? "Incomplete" : file.status === "success" ? "Success" : "Failed";
     row.insertCell().textContent = file.error ? `${status} · ${file.error}` : status;
+    const results = {no_matches: "No matching records", empty_output: "Empty output",
+      records_observed: "Records observed"};
+    row.insertCell().textContent = results[file.query_result] || "Unknown";
+    row.insertCell().textContent = file.first_timestamp_in_output
+      ? `${file.first_timestamp_in_output} / ${file.last_timestamp_in_output}` : "—";
     row.insertCell().textContent = file.filename ? `${file.size_bytes.toLocaleString()} B` : "—";
     const action = row.insertCell();
     if (file.filename) action.append(download(file.filename, "Download"));

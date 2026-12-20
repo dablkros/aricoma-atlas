@@ -32,8 +32,8 @@ FULL = IDENTITY + (
     "list net trunk",
     "show net route",
     "show net arp",
-    "list net management-ip",
-    "list net management-route",
+    "list sys management-ip",
+    "list sys management-route",
     "cd /; list net vlan recursive",
     "cd /; list net self recursive",
     "cd /; list net route-domain recursive",
@@ -68,6 +68,21 @@ TRUNCATED = re.compile(r"(?i)output (?:was |has been )?truncated|truncated outpu
 
 LOG_TYPES = ("ltm", "messages", "kernel", "tmm", "daemon", "audit", "security")
 LOG_LIMIT = 10 * 1024 * 1024
+NO_MATCH = "No log message found that matches query. File may be empty"
+UNSUPPORTED = re.compile(r"(?im)^[ \t]*(?:unsupported command|command not supported|unrecognized command|invalid input)\b")
+
+
+def no_matching_logs(text):
+    # TMSH can include its section heading. Never match a historical event
+    # merely containing the message or a response with additional diagnostics.
+    if not text or len(text) > 1024:
+        return False
+    lines = [line.strip() for line in text.splitlines() if line.strip() and line.strip("- \t")]
+    if lines and lines[0].lower() in {f"sys::{kind}" for kind in LOG_TYPES}:
+        lines.pop(0)
+    return lines == [NO_MATCH]
+
+
 RANGE_PART = r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}:[0-9]{2}:[0-9]{2}:[0-9]{2}"
 PRIVATE = re.compile(r"-----BEGIN [^-\n]*PRIVATE KEY-----.*?(?:-----END [^-\n]*PRIVATE KEY-----|\Z)", re.S)
 SECRET = re.compile(
@@ -135,6 +150,13 @@ def drain(channel, limit, deadline, *, log=False):
 
     rc = channel.recv_exit_status()
     stdout, stderr = (buf.decode("utf-8") for buf in streams)
+    diagnostics = {"stderr": stderr} if stderr else {}
+    if rc == -1 or not channel.eof_received:
+        return {**diagnostics, "message": "incomplete_output"}
+    if log and not stdout.strip() and no_matching_logs(stderr):
+        return {"stdout": stderr, "stderr": stderr}
+    if log and no_matching_logs(stdout) and not stderr.strip():
+        return {"stdout": stdout}
     # Historical messages are log data, even when they describe failures.
     evidence = stdout + "\n" + stderr
     if log:
@@ -142,23 +164,25 @@ def drain(channel, limit, deadline, *, log=False):
             line for line in stdout.splitlines()
             if re.match(r"(?i)^\s*(?:syntax error|permission denied|access denied|"
                         r"invalid date|unexpected argument|invalid command|unknown command|"
+                        r"unsupported command|command not supported|unrecognized command|invalid input|"
+                        r"not authorized|not permitted|insufficient (?:access|privilege)|truncated output|"
                         r"output (?:was |has been )?truncated|error:|[0-9a-f]{8}:\d+:)", line)
         )
         if re.search(r"(?im)^\s*(?:syntax error:\s*)?invalid date", evidence):
-            return {"message": "invalid_date_range"}
+            return {**diagnostics, "message": "invalid_date_range"}
     if DENIED.search(evidence):
-        return {"message": "permission denied"}
+        return {**diagnostics, "message": "permission denied"}
     if TRUNCATED.search(evidence):
-        return {"message": "incomplete_output"}
+        return {**diagnostics, "message": "incomplete_output"}
+    if UNSUPPORTED.search(evidence):
+        return {**diagnostics, "message": "unsupported_command"}
     if ERROR.search(evidence):
-        return {"message": "tmsh_error"}
-    if rc == -1 or not channel.eof_received:
-        return {"message": "incomplete_output"}
+        return {**diagnostics, "message": "tmsh_error"}
     warnings_only = all(re.match(r"(?i)^warning[: ]", line.strip())
                         for line in stderr.splitlines() if line.strip())
     if rc or not warnings_only:
-        return {"message": "command_execution_error"}
-    return {"stdout": stdout}
+        return {**diagnostics, "message": "command_execution_error"}
+    return {"stdout": stdout, **diagnostics}
 
 
 def execute(transport, command, timeout, limit, secrets):
@@ -191,6 +215,8 @@ def execute(transport, command, timeout, limit, secrets):
         record["message"] = "incomplete_output"
     except (OSError, EOFError, paramiko.SSHException):
         record["message"] = "command timeout" if time.monotonic() >= deadline else "ssh_channel_failed"
+    if "stderr" in record:
+        record["stderr"] = sanitize(record["stderr"], secrets)
     if "message" in record:
         record.pop("stdout", None)
         record["failed"] = True

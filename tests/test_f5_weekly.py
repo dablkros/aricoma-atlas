@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
-from atlas.prophylaxis.f5_logs import collection_window
+from atlas.prophylaxis.f5_logs import collection_window, log_observation
 from atlas.prophylaxis.models import RawCollectorResult
 from atlas.vpn import collector_app
 from automation.library import atlas_f5_tmsh as tmsh
@@ -40,10 +40,51 @@ class WindowTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tmsh.log_commands(value)
 
+    def test_network_pack(self):
+        required = {
+            "show net interface", "show net trunk", "list net trunk", "show net route", "show net arp",
+            "list sys management-ip", "list sys management-route", "list sys dns", "list sys ntp",
+            "cd /; list net vlan recursive", "cd /; list net self recursive", "cd /; list net route-domain recursive",
+        }
+        self.assertTrue(required.issubset(tmsh.FULL))
+        self.assertEqual(len(set(tmsh.FULL)), 43)
+        self.assertFalse(any(c.startswith("list net management-") for c in tmsh.FULL))
+
+    def test_no_matches_and_transport_errors(self):
+        marker = b"No log message found that matches query. File may be empty\r\n"
+        for channel in (Channel(marker), Channel(marker, rc=1), Channel(b"", stderr=marker)):
+            result = tmsh.drain(channel, 1024, float("inf"), log=True)
+            self.assertEqual(result["stdout"], marker.decode())
+        for channel, error in (
+            (Channel(marker, eof=False), "incomplete_output"),
+            (Channel(marker, rc=-1), "incomplete_output"),
+            (Channel(marker, stderr=b"Permission denied"), "permission denied"),
+            (Channel(b"Syntax Error: unexpected argument"), "tmsh_error"),
+            (Channel(b"Unsupported command"), "unsupported_command"),
+            (Channel(b"Output was truncated"), "incomplete_output"),
+        ):
+            self.assertEqual(tmsh.drain(channel, 1024, float("inf"), log=True)["message"], error)
+
+    def test_tmm_observations_do_not_imply_weekly_coverage(self):
+        body = ("tmm boot_marker : fixture\ntmm 10-29 16:46:55 notice permission denied\n"
+                "tmm 10-29 16:38:53 notice " + tmsh.NO_MATCH)
+        output = tmsh.drain(Channel(body.encode()), 1024, float("inf"), log=True)
+        item = dict(raw_cli=output["stdout"], status="success", truncated=False)
+        observation = log_observation(item)
+        self.assertEqual(observation["query_result"], "records_observed")
+        self.assertEqual(observation["first_timestamp_in_output"], "10-29 16:46:55")
+        self.assertEqual(observation["last_timestamp_in_output"], "10-29 16:38:53")
+        self.assertEqual(observation["coverage"], "unverified")
+        self.assertEqual(log_observation(dict(item, raw_cli=""))["query_result"], "empty_output")
+        clipped = log_observation(dict(item, raw_cli=tmsh.NO_MATCH, truncated=True))
+        self.assertEqual(clipped["query_result"], "unknown")
+        self.assertEqual(clipped["output_completeness"], "incomplete")
+
     def test_transport_boundaries(self):
         out = b"Dec 15 14:01:02 test process: permission denied\n" * 30000
         result = tmsh.drain(Channel(out, stderr=b"Warning: test"), tmsh.LOG_LIMIT, float("inf"), log=True)
         self.assertEqual(result["stdout"].encode(), out)
+        self.assertEqual(result["stderr"], "Warning: test")
         clipped = tmsh.drain(Channel(out), 65536, float("inf"), log=True)
         self.assertTrue(clipped["truncated"])
         self.assertTrue(out.startswith(clipped["stdout"].encode()))
@@ -101,6 +142,48 @@ class WeeklyDownloadTests(unittest.TestCase):
                 encoded = json.dumps(part, ensure_ascii=False, indent=2).encode()
                 self.assertLess(len(encoded), store.MAX_REPORT_BYTES)
             self.assertEqual([d for p in parts for d in p["devices"]], reports)
+
+    def test_weekly_records_and_no_matches_round_trip(self):
+        device = fixtures.device(1, 9)
+        device["site"] = {"name": "DC", "time_zone": "Europe/Bratislava"}
+        device["custom_fields"]["profylaxia_checks"] = ["full_collection"]
+        self.netbox.get_prophylaxis_devices.return_value = [device]
+        empty = {"kernel", "tmm"}
+        outputs = {kind: (tmsh.NO_MATCH if kind in empty else f"{kind} 12-15 09:00:00 notice event")
+                   + "\r\n" for kind in tmsh.LOG_TYPES}
+
+        def collect(**kw):
+            channels = [Channel() for _ in tmsh.FULL] + [Channel(v.encode()) for v in outputs.values()]
+            with patch("paramiko.SSHClient") as factory:
+                client = factory.return_value.__enter__.return_value
+                client.get_transport.return_value.open_session.side_effect = channels
+                records = tmsh.collect(dict(host="example.invalid", port=22, username="user", password="pwd",
+                                            connect_timeout=3, command_timeout=2, known_hosts_path="mock",
+                                            mode="full_collection", max_bytes=1048576, log_range=kw["f5_log_range"]))
+            return RawCollectorResult(platform=tmsh.PLATFORM, collector="f5_raw", status="ok",
+                                      data={"commands": records})
+
+        self.backend.execute.side_effect = collect
+        run = self.launch("tenants/9/runs")
+        self.assertEqual(run["status"], "COMPLETED")
+        root = Path(run["report_path"]).parent / "logs" / "1"
+        manifest = json.loads((root / "manifest.json").read_text())
+        self.assertEqual(manifest["collection_window"]["device_timezone"], "Europe/Bratislava")
+        artifact = run["raw_reports"][0]["artifact"]
+        url = f"/api/prophylaxis/runs/{run['run_id']}/reports/{artifact}"
+        exported = self.client.get(url + "/download", headers=self.headers).json()["devices"][0]
+        self.assertEqual(exported["collection_stats"]["successful"], 50)
+        self.assertEqual(manifest.pop("artifact"), artifact)
+        self.assertEqual(self.client.get(url + "/devices/1", headers=self.headers).json()["weekly_logs"], manifest)
+        for kind, file, item in zip(outputs, manifest["files"], exported["collection_output"][-7:], strict=True):
+            self.assertEqual(file["command"], item["command"])
+            self.assertTrue(item["command"].startswith(f"show sys log {kind} range "))
+            self.assertEqual(item["status"], "success")
+            self.assertIsNone(item["error"])
+            self.assertNotIn("query_result", item)
+            self.assertEqual(file["query_result"], "no_matches" if kind in empty else "records_observed")
+            self.assertEqual(item["raw_cli"], outputs[kind])
+            self.assertEqual((root / f"{kind}.log").read_bytes(), outputs[kind].encode())
 
     def test_ha_files_and_authorization(self):
         devices = [fixtures.device(i, 9) for i in (1, 4)]

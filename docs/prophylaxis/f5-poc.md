@@ -24,11 +24,34 @@ Rozšírenie zberu na vetve `feat/F5-NXOS` vychádza z revízie `39a7a1d`. Cieľ
 
 `identity` vykoná iba `show sys version`, `list sys global-settings hostname`, `show sys clock` a `show sys hardware`. Pri výbere oboch režimov má prednosť `full_collection`. Zoznam [FULL](../../automation/library/atlas_f5_tmsh.py) obsahuje 43 diagnostických príkazov vrátane identity, provisioningu, siete, HA, LTM, SSL profilov, partícií a certifikátov. Rekurzívne príkazy začínajú v koreni. Príkazy nemenia nastavenia zariadenia ani stránkovanie.
 
+### Manuálne overenie siete na TMOS 17.5.1.11
+
+Podľa dodaných výsledkov CLI má každý príkaz nasledujúci stav. Stav overenia je nezávislý od výsledku konkrétneho behu Atlasu.
+
+| Príkaz | Manuálne overenie |
+| --- | --- |
+| `list sys dns` | Overený |
+| `list sys ntp` | Overený |
+| `list sys management-ip` | Opravený modul na sys, úspešný výstup nepotvrdený |
+| `list sys management-route` | Opravený modul na sys, úspešný výstup nepotvrdený |
+| `show net interface` | Nepotvrdený |
+| `show net trunk` | Nepotvrdený |
+| `list net trunk` | Nepotvrdený |
+| `show net route` | Nepotvrdený |
+| `show net arp` | Nepotvrdený |
+| `cd /; list net vlan recursive` | Nepotvrdený |
+| `cd /; list net self recursive` | Nepotvrdený |
+| `cd /; list net route-domain recursive` | Nepotvrdený |
+
 ### Týždenné logy
 
 Pri plnom zbere sa pridá sedem príkazov pre `ltm`, `messages`, `kernel`, `tmm`, `daemon`, `audit` a `security`. Príklad formátu pre TMSH je `show sys log ltm range 12/16/2026:18:39:50--12/9/2026:18:39:50`. Backend od začiatku behu v UTC odpočíta presne 168 hodín. Koniec a začiatok prevedie osobitne do časového pásma lokality. V NetBoxe nastav **Site → Time zone** podľa hodín TMOS a over dostupnosť údajov IANA v kontajneri Atlasu. Pri chýbajúcej alebo neplatnej zóne, prípadne nejednoznačnej lokálnej hodine počas zmeny času, Atlas zber logov preskočí a uvedie dôvod. Ostatné diagnostické príkazy pokračujú.
 
-V **Browse reports** vyber beh, lokalitu a člena HA. Karta **Weekly Logs** ukazuje stav všetkých siedmich príkazov a ponúka samostatné súbory, manifest a ZIP za zariadenie. ZIP obsahuje len dostupné logy a manifest. Úspešný prázdny log vytvorí nulový súbor. Neúspešný príkaz bez výstupu má iba záznam v manifeste. Pri dosiahnutí limitu zostáva bezpečný obsah po posledný celý riadok, stav `truncated` a chyba `output_limit_exceeded`. Údaje z JSON po dekódovaní reťazca `raw_cli` a obsah súboru v UTF-8 musia byť rovnaké. Maskovanie tajomstiev prebieha pred zápisom.
+V **Browse reports** vyber beh, lokalitu a člena HA. Karta **Weekly Logs** ukazuje stav všetkých siedmich príkazov a ponúka samostatné súbory, manifest a ZIP za zariadenie. ZIP obsahuje len dostupné logy a manifest. Úspešný príkaz s nulovým výstupom vytvorí nulový súbor (`empty_output`). Neúspešný príkaz bez výstupu má iba záznam v manifeste. Pri dosiahnutí limitu zostáva bezpečný obsah po posledný celý riadok, stav `truncated` a chyba `output_limit_exceeded`. Údaje z JSON po dekódovaní reťazca `raw_cli` a obsah súboru v UTF-8 musia byť rovnaké. Maskovanie tajomstiev prebieha pred zápisom.
+
+Hlásenie `No log message found that matches query. File may be empty` ostáva v `raw_cli` aj v súbore so stavom príkazu `success`. Manifest ho označí ako `no_matches`. V dodanom teste ho vrátili kernel a TMM. Ostatných päť kategórií vrátilo záznamy. Historické záznamy TMM z 29. októbra neurčujú dátum poslednej udalosti ani retenčnú dobu. Prázdny výsledok za 13. až 20. december nepotvrdzuje neprítomnosť udalostí.
+
+Manifest uvádza spoločný požadovaný interval a pásmo v `collection_window`, príkaz a stav pre každý súbor zvlášť. Pri rozpoznaných časových značkách (`records_observed`) uvádza prvú a poslednú v poradí výstupu bez doplnenia roka. Nerozpoznaný výsledok zostáva `unknown`. Pokrytie intervalu zostáva neoverené. Ani úspešný prenos certifikátov cez SSH bez PTY nedokazuje úplnosť logov. Diagnostika stderr ostáva oddelená v dočasnom výsledku modulu. Ak samotné hlásenie o chýbajúcich záznamoch prišlo len na stderr, Atlas ho zachová aj ako výsledok dotazu.
 
 Adresár behu obsahuje spoločný index `logs/manifest.json` a priečinky `logs/<netbox_device_id>/` so súbormi a vlastným `manifest.json`. ID bráni kolíziám mien. Spoločný index zostáva na VM. Retencia je rovnaká ako pri reporte. Pri plánovaní úložiska zohľadni viac kópií logov a dočasné súbory. Skontroluj voľnú kapacitu aj limity kontajnerov. Obsah môže zahŕňať interné IP adresy, mená, auditné udalosti a ďalšie dôverné údaje.
 

@@ -201,7 +201,8 @@ class F5Tests(unittest.TestCase):
         }
         records = [dict(command=c, stdout="ok", started_at="2026-12-16T12:00:00Z",
                         finished_at="2026-12-16T12:00:01Z") for c in tmsh.FULL]
-        for i, error in enumerate(("command timeout", "permission denied", "output_limit_exceeded")):
+        for i, error in enumerate(("command timeout", "permission denied", "output_limit_exceeded",
+                                   "unsupported_command")):
             records[i].update(message=error, failed=True)
         records[-1]["stdout"] = "cert\n" * 180000 + "ENDCERT"
         backend, bao = Mock(), Mock()
@@ -231,7 +232,7 @@ class F5Tests(unittest.TestCase):
             item, = payload["devices"]
             self.assertEqual(set(item), {"hostname", "ip_address", "device_type", "vendor", "model",
                                          "platform", "driver", "collection_stats", "collection_output"})
-            self.assertEqual(item["collection_stats"], {"status": "partial", "successful": 40, "failed": 10})
+            self.assertEqual(item["collection_stats"], {"status": "partial", "successful": 39, "failed": 11})
             output = item["collection_output"]
             self.assertEqual(set(output[0]), {"command", "status", "duration_ms", "timestamp_start",
                                               "timestamp_end", "truncated", "raw_cli", "error"})
@@ -239,6 +240,8 @@ class F5Tests(unittest.TestCase):
             self.assertIsNone(output[0]["raw_cli"])
             self.assertEqual(output[1]["status"], "permission_denied")
             self.assertTrue(output[2]["truncated"])
+            self.assertEqual(output[3]["status"], "unsupported")
+            self.assertEqual(output[4]["status"], "success")
             self.assertEqual(len(output), 50)
             self.assertTrue(all(i["error"] == "missing_device_timezone" for i in output[-7:]))
             output = output[:-7]

@@ -50,3 +50,28 @@ function overview() {
   assert.equal(overview()["Parser coverage"], "1/1 parsed");
   assert.equal(overview()["Uptime"], "Not collected");
 })().catch(err => {console.error(err); process.exitCode = 1;});
+
+{
+  const rows = [];
+  const table = {
+    createTHead: () => ({insertRow: element}),
+    createTBody: () => ({insertRow() {
+      const row = [];
+      rows.push(row);
+      return {insertCell() { const cell = element(); row.push(cell); return cell; }};
+    }}),
+  };
+  const weekly = {elements, downloadProtectedReport() {},
+    document: {createElement: tag => tag === "table" ? table : element()}};
+  vm.runInNewContext(app.slice(app.indexOf("function renderWeeklyLogs("),
+    app.indexOf("function renderReportCommands(")), weekly);
+  weekly.renderWeeklyLogs({collection_window: {}, files: [
+    {log_type: "tmm", status: "success", query_result: "no_matches", size_bytes: 58, filename: "tmm.log"},
+    {log_type: "ltm", status: "truncated", truncated: true, query_result: "records_observed",
+      first_timestamp_in_output: "12-15 09:00:00", last_timestamp_in_output: "12-14 08:00:00"},
+  ]}, "");
+  assert.equal(rows[0][1].textContent, "Success");
+  assert.equal(rows[0][2].textContent, "No matching records");
+  assert.equal(rows[1][1].textContent, "Incomplete");
+  assert.equal(rows[1][3].textContent, "12-15 09:00:00 / 12-14 08:00:00");
+}

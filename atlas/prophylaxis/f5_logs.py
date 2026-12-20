@@ -1,10 +1,11 @@
 """Weekly F5 collection metadata. No interpretation of log contents."""
 
+import re
 from datetime import timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from atlas.services.errors import DependencyError
-from automation.library.atlas_f5_tmsh import LOG_TYPES, log_commands
+from automation.library.atlas_f5_tmsh import LOG_TYPES, log_commands, no_matching_logs
 
 
 def collection_window(netbox, device, started_at):
@@ -52,6 +53,42 @@ def planned_logs(window):
     return tuple(f"show sys log {kind}" for kind in LOG_TYPES)
 
 
+# Observe only timestamp labels, without assigning a year, interpreting events
+# or assuming that a date range includes every rotated file.
+_LOG_STAMP = re.compile(
+    r"(?im)^[ \t]*(?:" + "|".join(LOG_TYPES) + r")[ \t]+"
+    r"((?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]) (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)\b"
+)
+
+
+def log_observation(item):
+    text = item["raw_cli"]
+    first = last = None
+    if text is not None:
+        for match in _LOG_STAMP.finditer(text):
+            last = match.group(1)
+            if first is None:
+                first = last
+    result = "unknown"
+    if first is not None:
+        result = "records_observed"
+    elif item["status"] == "success" and not item["truncated"] and text is not None:
+        if no_matching_logs(text):
+            result = "no_matches"
+        elif not text.strip():
+            result = "empty_output"
+    incomplete = item["truncated"] or item.get("error") in {
+        "incomplete_output", "interactive_pagination", "output_limit_exceeded",
+    }
+    return {
+        "query_result": result,
+        "first_timestamp_in_output": first,
+        "last_timestamp_in_output": last,
+        "coverage": "unverified",
+        "output_completeness": "incomplete" if incomplete else "unverified",
+    }
+
+
 def build_manifest(report, exported):
     window = report["f5_window"]
     metadata = {k: v for k, v in window.items() if k != "range"}
@@ -61,6 +98,8 @@ def build_manifest(report, exported):
         item = results[command]
         content = item["raw_cli"]
         files.append({
+            "command": command if window.get("range") else None,
+            **log_observation(item),
             "log_type": kind, "filename": f"{kind}.log" if content is not None else None,
             "size_bytes": len(content.encode("utf-8")) if content is not None else 0,
             **{key: item[key] for key in ("status", "timestamp_start", "timestamp_end",
