@@ -2852,6 +2852,22 @@ function renderWeeklyLogs(manifest, needle) {
     ? "The interval is the requested window. Coverage, retention and completeness are unverified."
     : "The interval is the requested window. Timestamps appear in file order, without a year. Coverage, retention and completeness are unverified.";
   panel.append(heading, period, note);
+  const filtered = manifest.files.filter(file => file.severity_counts);
+  if (filtered.length) {
+    const total = key => filtered.reduce((sum, file) => sum + file.severity_counts[key], 0);
+    const summary = document.createElement("p");
+    summary.textContent = ["0 Emergency", "1 Alert", "2 Critical", "3 Error", "4 Warning"]
+      .map((label, index) => label + " · " + total(index).toLocaleString()).join("   |   ");
+    const policy = document.createElement("p");
+    policy.className = "field-help";
+    const source = manifest.command_pack === "cisco-nxos-base" ? "NX-OS" : "F5 TMSH";
+    policy.textContent = (manifest.collection_window.severity_filter
+      ? source + " filters levels 0–4 before transfer. Atlas then dropped "
+      : "Only levels 0–4 are stored. Dropped ") +
+      (total(5) + total(6) + total(7)).toLocaleString() + " lower-priority events and " +
+      total("unclassified").toLocaleString() + " unclassified lines. Counts precede report size limits.";
+    panel.append(summary, policy);
+  }
   const artifact = encodeURIComponent(elements.prophylaxisExplorerReport.value);
   const base = `/api/prophylaxis/runs/${manifest.run_id}/reports/${artifact}/devices/${manifest.device_id}/logs/`;
   function download(name, label) {
@@ -2879,8 +2895,13 @@ function renderWeeklyLogs(manifest, needle) {
       file.truncated ? "Incomplete" : file.status === "success" ? "Success" : "Failed";
     row.insertCell().textContent = file.error ? `${status} · ${file.error}` : status;
     const results = {no_matches: "No matching records", empty_output: "Empty output",
-      records_observed: "Records observed", output_received: "Output received"};
-    row.insertCell().textContent = results[file.query_result] || "Unknown";
+      records_observed: "Records observed", output_received: "Output received",
+      filtered_out: "No events at levels 0–4", unclassified: "Unrecognized severity"};
+    const counts = file.severity_counts;
+    const matched = counts && [0, 1, 2, 3, 4].reduce((sum, key) => sum + counts[key], 0);
+    const result = matched ? matched.toLocaleString() + " at levels 0–4" : results[file.query_result] || "Unknown";
+    row.insertCell().textContent = counts?.unclassified
+      ? result + " · " + counts.unclassified.toLocaleString() + " unclassified" : result;
     row.insertCell().textContent = file.first_timestamp_in_output
       ? `${file.first_timestamp_in_output} / ${file.last_timestamp_in_output}` : "—";
     row.insertCell().textContent = file.filename ? `${file.size_bytes.toLocaleString()} B` : "—";
@@ -2911,6 +2932,17 @@ function renderReportCommands() {
     const uptime = Number.isInteger(facts.uptime_seconds)
       ? formatUptimeSeconds(facts.uptime_seconds) : facts.uptime;
     const support = report.cisco_support || {};
+    const inventory = [];
+    const checks = (reportExplorerRun()?.results || []).filter(
+      (row) => device.netbox_id && row.device_id === device.netbox_id);
+    for (const [field, label] of [["serial", "SN"], ["hostname", "hostname"], ["model", "model"]]) {
+      const row = checks.find((item) => item.check === field + "_inventory");
+      if (!row) continue;
+      const data = row.values?.metrics || row.values || {};
+      const values = [data["netbox_" + field], data["collected_" + field]];
+      const detail = data.state === "mismatch" ? " · NetBox " + values[0] + " · Device " + values[1] : "";
+      inventory.push(["NetBox " + label, titleCase(data.state || row.values?.reason_code || row.error || row.status) + detail]);
+    }
     const collectedOutputs = report.outputs || [];
     const parserEligible = collectedOutputs.filter((item) =>
       item.parsing_status && item.parsing_status !== "skipped");
@@ -2930,6 +2962,7 @@ function renderReportCommands() {
       ["Serial number", facts.serial_number], ["Uptime", uptime],
       ...(report.outputs?.length ? [["Parser coverage", parserCoverage]] : []),
       ["Collection", report.collection?.status],
+      ...inventory,
       ...[
         ["Cisco Support", support.status], ["Chassis PID", support.pid],
         ["Hardware EoX", support.hardware_eox], ["Software EoX", support.software_eox],
@@ -3031,7 +3064,7 @@ function savedDeviceFacts(run) {
 function showSavedFacts(result) {
   state.prophylaxisExplorerDevice = {
     identity: result.facts, mode: "device_facts", collection: {status: result.status},
-    device: {hostname: result.device_name, management_ip: result.management_ip, platform: result.platform},
+    device: {netbox_id: result.device_id, hostname: result.device_name, management_ip: result.management_ip, platform: result.platform},
   };
   state.prophylaxisExplorerCategory = "overview";
   renderReportCategories();

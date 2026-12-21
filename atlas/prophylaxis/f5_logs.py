@@ -1,9 +1,10 @@
-"""Weekly F5 collection metadata. No interpretation of log contents."""
+"""Weekly F5 collection metadata. Summarize retained log records."""
 
 import re
 from datetime import timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from atlas.prophylaxis.weekly_severity import severity_metadata
 from atlas.services.errors import DependencyError
 from automation.library.atlas_f5_tmsh import LOG_TYPES, log_commands, no_matching_logs
 
@@ -48,7 +49,11 @@ def collection_window(netbox, device, started_at):
 
 def planned_logs(window):
     if window.get("range"):
-        return log_commands(window["range"])
+        commands = log_commands(window["range"])
+        if window.get("severity_filter"):
+            return commands
+        # Older reports are indexed by their original range-only commands.
+        return tuple(command.partition(" | ")[0] for command in commands)
     # These are labels for skipped results only. Never pass them to SSH.
     return tuple(f"show sys log {kind}" for kind in LOG_TYPES)
 
@@ -100,6 +105,7 @@ def build_manifest(report, exported):
         files.append({
             "command": command if window.get("range") else None,
             **log_observation(item),
+            **severity_metadata(report, command, content),
             "log_type": kind, "filename": f"{kind}.log" if content is not None else None,
             "size_bytes": len(content.encode("utf-8")) if content is not None else 0,
             **{key: item[key] for key in ("status", "timestamp_start", "timestamp_end",

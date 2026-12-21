@@ -86,7 +86,7 @@ def _identity_fields(platform, command, item):
             if facts["uptime_seconds"] is None:
                 facts["uptime"] = _match(text, r"^[ \t]*(?:up[ \t]+)?(\d[^\r\n]*)")
         elif command == "show hostname":
-            facts["hostname"] = _match(text, r"^([\w.-]+)[ \t]*$")
+            facts["hostname"] = _match(text, r"^(?:Hostname:[ \t]*)?([\w.-]+)[ \t]*$")
     elif platform in CISCO_RAW_PLATFORMS:
         if command == "show version":
             version = _match(text, r"^[ \t]*(?:NXOS|system):[ \t]*version[ \t]+([\w.()-]+)")
@@ -107,7 +107,11 @@ def _identity_fields(platform, command, item):
                                              _match(text, r"^[ \t]*(?:Processor board ID|Serial Number:)[ \t]+([\w.-]+)"))
             facts["uptime"] = _value(fields.get("uptime"), _match(text, r"^\S+ uptime is (\d[^\r\n]*)"))
             hostname = _match(text, r"^([\w.-]+) uptime is \d")
-            facts["hostname"] = _value(fields.get("hostname"), hostname if hostname != "Kernel" else None)
+            device_name = (_match(text, r"^[ \t]*Device name:[ \t]*([\w.-]+)")
+                           if platform == "cisco-nxos" else None)
+            facts["hostname"] = _value(device_name, fields.get("hostname"), hostname if hostname != "Kernel" else None)
+        elif command == "show hostname":
+            facts["hostname"] = _match(text.strip(), r"\A(?:Hostname:[ \t]*)?([\w.-]+)\Z")
         elif command == "show inventory":
             facts["serial_number"] = _inventory_serial(normalized.get("items") or rows, text)
         elif command == "show system":
@@ -127,9 +131,9 @@ def overview(report):
             continue
         if nxos_base:
             # Reuse the identity templates on read, including older raw-only reports.
-            if command not in {"show version", "show inventory"}:
+            if command not in {"show version", "show inventory", "show hostname"}:
                 continue
-            if (item.get("parsing_status", "skipped") == "skipped" and not item.get("structured_data")
+            if (command != "show hostname" and item.get("parsing_status", "skipped") == "skipped" and not item.get("structured_data")
                     and len(item.get("stdout") or "") <= 262144):
                 try:
                     record = CiscoRawCommandResult.model_validate({**item, "command": command})
@@ -148,10 +152,13 @@ def overview(report):
             continue
         found = _identity_fields(platform, command, item)
         for key, value in found.items():
-            if nxos_base and command == "show inventory" and key == "serial_number":
+            if ((command == "show inventory" and key == "serial_number")
+                    or (command == "show hostname" and key == "hostname")):
                 facts[key] = value
             else:
                 facts.setdefault(key, value)
+        if nxos_base and command == "show hostname":
+            continue
         if found and item.get("parsing_status") != "success" and not item.get("structured_data"):
             outputs[command] = {
                 **item, "command_id": item.get("command_id") or command.replace(" ", "_"),

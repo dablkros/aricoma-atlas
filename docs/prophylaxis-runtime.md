@@ -312,6 +312,28 @@ Cisco CBS facts collector zachováva výstupy `show system`, `show version` a
 v `show inventory`, pretože NTC katalóg nemá pre túto dvojicu platformy a
 príkazu šablónu.
 
+### Kontrola inventára pri zbere
+
+Pri zapnutej kontrole inventára používajú Identity & inventory, Full Collection
+a normalizované device facts spoločné pravidlá. Atlas znovu načíta zariadenie
+podľa NetBox ID a skontroluje tenanta, platformu a primárnu IP. Pri zmene cieľa
+zápis zastaví. Zapisuje iba pole `serial` a iba vtedy, keď ho NetBox vrátil
+prázdne, SN šasi je jednoznačné a dostupné porovnania si neprotirečia.
+Zápis overí podľa odpovede PATCH. Čítanie a zápis sú samostatné požiadavky.
+
+- `serial_inventory` hlási doplnenie, zhodu alebo nezhodu. Nejednoznačné SN
+  a blokovaný zápis ostanú neoverené. Existujúce SN sa automaticky neopravuje.
+- `hostname_inventory` porovnáva názvy bez ohľadu na veľkosť písmen. Krátky
+  názov môže zodpovedať FQDN. Pri dvoch FQDN sa kontroluje aj doména.
+- `model_inventory` porovná model alebo PID s typom zariadenia v NetBoxe.
+  Chýbajúci názov či model neblokuje doplnenie SN. Nezhoda ho blokuje.
+- Pri novej platforme pridaj dôkaz o šasi do `inventory.raw_identity` alebo
+  overeného kolektora device facts. Otestuj aj neúplný výstup a viac šasi.
+  Na Cisco je zdrojom SN šasi `show inventory`. Processor Board ID sa môže
+  zobraziť v prehľade, ale sám o sebe nestačí na zápis do NetBoxu.
+
+Výsledky sú dostupné v Browse reports a TXT. Otvorenie reportu nemení NetBox.
+
 Primárne zdroje:
 
 - [Ansible Runner Python interface](https://docs.ansible.com/projects/runner/en/latest/python_interface/)

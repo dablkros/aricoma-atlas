@@ -19,10 +19,10 @@
 | 26–29 | Licencie a certifikáty | `show license summary`, `show license all`, `show license usage`, `show crypto ca certificates` |
 | 30–32 | Úložisko a diagnostika | `show cores`, `dir bootflash:`, `show diagnostic result module all` |
 | 33–34 | NTP | `show ntp status`, `show ntp peers` |
-| 35 | Logy | `show logging logfile start-time <od> end-time <do>` |
+| 35 | Logy | `show logging logfile start-time <od> end-time <do> &#124; include ".*-[0-4]-"` |
 | 36 | NTP | `show ntp peer-status` |
 
-Všetky položky sú povinné a používajú `ansible_command_timeout`. [Rola Cisco](../../automation/roles/atlas_check/tasks/raw/cisco.yml) používa sekvenčný `ansible.netcommon.cli_command`, chránený lokálny súbor s právami 0600 a existujúci reset spojenia. Zber ukladá pôvodné výstupy bez parsovania a nenačítava konfiguráciu. Pri otvorení reportu Atlas použije existujúce šablóny pre `show version` a `show inventory`. Ak zariadenie neuvádza build, v prehľade sa zobrazí dostupný názov obrazu pod označením Boot image. Export JSON zostáva nezmenený.
+Všetky položky sú povinné a používajú `ansible_command_timeout`. [Rola Cisco](../../automation/roles/atlas_check/tasks/raw/cisco.yml) používa sekvenčný `ansible.netcommon.cli_command`, chránený lokálny súbor s právami 0600 a existujúci reset spojenia. Zber okrem filtrovania logov ukladá pôvodné výstupy a nenačítava konfiguráciu. Pri otvorení reportu Atlas použije existujúce šablóny pre `show version` a `show inventory`. Ak zariadenie neuvádza build, v prehľade sa zobrazí dostupný názov obrazu pod označením Boot image. Export JSON zostáva nezmenený.
 
 ## Úplné výpisy
 
@@ -32,9 +32,24 @@ Položky 15–18, 22–25, 27 a 32 sú v registri označené `paged_commands`. K
 
 ## Týždenné logy
 
+Nexus použije priamo na zariadení pevný filter `| include ".*-[0-4]-"`.
+Číslo môže byť aj v texte správy, preto Atlas ešte overí hlavičku.
+Počty v reporte vychádzajú len z prijatých riadkov. Prázdny úspešný výstup
+má stav `no_matches`. Pri odmietnutí filtra sa príkaz bez filtra neopakuje.
+
+Pri novom plnom zbere Atlas po prijatí a maskovaní CLI uloží iba syslog udalosti
+úrovní 0–4 (Emergency, Alert, Critical, Error, Warning). Rozhoduje hlavička
+záznamu. Úrovne 5–7 a riadky bez rozpoznanej úrovne vrátane samostatných
+pokračovaní správ sa zahodia pred uložením reportu. Filter nemení nastavenie
+zariadenia ani staršie reporty. JSON, samostatný log a ZIP obsahujú rovnaký
+filtrovaný výstup. Weekly Logs a manifest uvádzajú počty podľa úrovní pred
+limitom reportu. `filtered_out` znamená, že príkaz vrátil len nižšie priority.
+`unclassified` upozorňuje na nerozpoznané riadky pri prázdnom výsledku.
+Skrátenie na strane zariadenia alebo prenosu môže ovplyvniť úplnosť.
+
 Začiatok intervalu je presne 168 hodín pred začiatkom behu v UTC. Oba konce sa samostatne prevedú do pásma NetBox Site. Pri chýbajúcom, neplatnom alebo nejednoznačnom lokálnom čase sa dotaz preskočí a ostatné príkazy pokračujú. Holé `show logging logfile` je iba označenie preskočeného príkazu. Atlas nikdy neskúša posledných 1 000 záznamov ani neobmedzený výpis. Odmietnutá syntax, prázdny výstup, stránkovanie a skrátenie sú viditeľné v reporte.
 
-[Cisco System Management Configuration Guide 10.4(x)](https://www.cisco.com/c/en/us/td/docs/switches/datacenter/nexus9000/sw/104x/config-guides/cisco-nexus-9000-series-nx-os-system-management-configuration-guide-release-104x/m-configuring-system-message-logging-10x.html) uvádza hranice dotazu, maximálnu veľkosť súboru a rotáciu perzistentných logov. Počet dostupných dní závisí od nastavení aj objemu udalostí. Atlas zachováva odpoveď sprístupnenú cez CLI bez čítania rotovaných súborov. Aplikačný limit `ATLAS_PROPHYLAXIS_RAW_COMMAND_MAX_BYTES` je predvolene 1 MiB na príkaz, najviac 10 MiB. Uplatní sa po prijatí výstupu cez Ansible. Skrátený výstup má `truncated=true` a nepočíta sa medzi úspešné príkazy.
+[Cisco System Management Configuration Guide 10.4(x)](https://www.cisco.com/c/en/us/td/docs/switches/datacenter/nexus9000/sw/104x/config-guides/cisco-nexus-9000-series-nx-os-system-management-configuration-guide-release-104x/m-configuring-system-message-logging-10x.html) uvádza hranice dotazu, maximálnu veľkosť súboru a rotáciu perzistentných logov. Počet dostupných dní závisí od nastavení aj objemu udalostí. Atlas filtruje odpoveď CLI bez čítania rotovaných súborov. Aplikačný limit `ATLAS_PROPHYLAXIS_RAW_COMMAND_MAX_BYTES` je predvolene 1 MiB na príkaz, najviac 10 MiB. Uplatní sa po prijatí výstupu cez Ansible. Skrátený výstup má `truncated=true` a nepočíta sa medzi úspešné príkazy.
 
 ## Nasadenie a POC
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
-from atlas.prophylaxis.f5_logs import collection_window, log_observation
+from atlas.prophylaxis.f5_logs import collection_window, log_observation, planned_logs
 from atlas.prophylaxis.models import RawCollectorResult
 from atlas.vpn import collector_app
 from automation.library import atlas_f5_tmsh as tmsh
@@ -40,6 +40,20 @@ class WindowTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tmsh.log_commands(value)
 
+    def test_tmsh_filter_and_pre_filter_history(self):
+        old = planned_logs({"range": RANGE})
+        commands = planned_logs({"range": RANGE, "severity_filter": "0-4"})
+        self.assertEqual(commands, tmsh.log_commands(RANGE))
+        for kind, original, command in zip(tmsh.LOG_TYPES, old, commands, strict=True):
+            self.assertEqual(original, f"show sys log {kind} range {RANGE}")
+            prefix, pattern = command.split(' | grep -E "')
+            self.assertEqual(prefix, original)
+            self.assertTrue(pattern.endswith('"'))
+            for level in ("emerg", "alert", "crit", "err", "warning", "warn"):
+                self.assertRegex(f"  {kind} 12-15 09:00:00 {level} event", pattern[:-1])
+            for level in ("notice", "info", "debug"):
+                self.assertNotRegex(f"{kind} 12-15 09:00:00 {level} err warning", pattern[:-1])
+
     def test_network_pack(self):
         required = {
             "show net interface", "show net trunk", "list net trunk", "show net route", "show net arp",
@@ -61,6 +75,8 @@ class WindowTests(unittest.TestCase):
             (Channel(marker, stderr=b"Permission denied"), "permission denied"),
             (Channel(b"Syntax Error: unexpected argument"), "tmsh_error"),
             (Channel(b"Unsupported command"), "unsupported_command"),
+            (Channel(b"grep: invalid option"), "severity_filter_rejected"),
+            (Channel(b"", stderr=b"Usage: grep [OPTION]"), "severity_filter_rejected"),
             (Channel(b"Output was truncated"), "incomplete_output"),
         ):
             self.assertEqual(tmsh.drain(channel, 1024, float("inf"), log=True)["message"], error)
@@ -149,7 +165,7 @@ class WeeklyDownloadTests(unittest.TestCase):
         device["custom_fields"]["profylaxia_checks"] = ["full_collection"]
         self.netbox.get_prophylaxis_devices.return_value = [device]
         empty = {"kernel", "tmm"}
-        outputs = {kind: (tmsh.NO_MATCH if kind in empty else f"{kind} 12-15 09:00:00 notice event")
+        outputs = {kind: (tmsh.NO_MATCH if kind in empty else f"{kind} 12-15 09:00:00 notice drop\n{kind} 12-15 09:00:01 err event")
                    + "\r\n" for kind in tmsh.LOG_TYPES}
 
         def collect(**kw):
@@ -169,6 +185,7 @@ class WeeklyDownloadTests(unittest.TestCase):
         root = Path(run["report_path"]).parent / "logs" / "1"
         manifest = json.loads((root / "manifest.json").read_text())
         self.assertEqual(manifest["collection_window"]["device_timezone"], "Europe/Bratislava")
+        self.assertEqual(manifest["collection_window"]["severity_filter"], "0-4")
         artifact = run["raw_reports"][0]["artifact"]
         url = f"/api/prophylaxis/runs/{run['run_id']}/reports/{artifact}"
         exported = self.client.get(url + "/download", headers=self.headers).json()["devices"][0]
@@ -182,8 +199,11 @@ class WeeklyDownloadTests(unittest.TestCase):
             self.assertIsNone(item["error"])
             self.assertNotIn("query_result", item)
             self.assertEqual(file["query_result"], "no_matches" if kind in empty else "records_observed")
-            self.assertEqual(item["raw_cli"], outputs[kind])
-            self.assertEqual((root / f"{kind}.log").read_bytes(), outputs[kind].encode())
+            expected = outputs[kind] if kind in empty else outputs[kind].split("\n", 1)[1]
+            self.assertEqual(file["severity_counts"]["5"], int(kind not in empty))
+            self.assertEqual(file["severity_counts"]["3"], int(kind not in empty))
+            self.assertEqual(item["raw_cli"], expected)
+            self.assertEqual((root / f"{kind}.log").read_bytes(), expected.encode())
 
     def test_ha_files_and_authorization(self):
         devices = [fixtures.device(i, 9) for i in (1, 4)]
@@ -194,7 +214,9 @@ class WeeklyDownloadTests(unittest.TestCase):
         def collect(**kw):
             records = [dict(command=c, stdout="ok") for c in tmsh.FULL]
             logs = [dict(command=c, stdout=kw["host"] + "\n") for c in tmsh.log_commands(kw["f5_log_range"])]
-            logs[0]["stdout"] = "  event\r\n" + logs[0]["stdout"] + "passphrase private-value\n"
+            logs[0]["stdout"] = ("ltm 12-15 09:00:00 warning " + logs[0]["stdout"]
+                                 + "ltm 12-15 09:00:01 err passphrase private-value\n"
+                                 + "ltm 12-15 09:00:02 notice filtered-event\n")
             logs[1].update(truncated=True)
             logs[2].update(stdout="")
             logs[3].update(failed=True, message="command timeout")
@@ -220,6 +242,7 @@ class WeeklyDownloadTests(unittest.TestCase):
             metadata = self.client.get(member, headers=self.headers).json()["weekly_logs"]
             self.assertEqual(metadata["device_id"], ident)
             self.assertNotIn("private-value", str(exported))
+            self.assertNotIn("filtered-event", str(exported))
             archive = self.client.get(logs + "logs.zip", headers=self.headers)
             self.assertEqual(archive.status_code, 200)
             with ZipFile(io.BytesIO(archive.content)) as bundle:

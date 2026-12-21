@@ -568,6 +568,10 @@ class FileRunStore:
                 if value is not None
             )
         if result.values is not None:
+            if result.check == "hostname_inventory":
+                metrics = result.values.metrics
+                return (f"state={metrics['state']}, netbox_hostname={metrics['netbox_hostname']}, "
+                        f"collected_hostname={metrics['collected_hostname']}")
             if isinstance(result.values, FirmwareRecommendationValues):
                 suggested = ",".join(result.values.suggested_releases) or "none"
                 return (
@@ -696,6 +700,7 @@ class FileRunStore:
             CheckId.OS_VERSION.value,
             CheckId.SERIAL_INVENTORY.value,
             CheckId.MODEL_INVENTORY.value,
+            "hostname_inventory",
         }
         section_names = (
             "Vyžaduje zásah",

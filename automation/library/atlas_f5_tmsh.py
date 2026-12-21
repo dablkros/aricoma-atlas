@@ -107,7 +107,12 @@ def log_commands(date_range):
     end, start = [datetime.strptime(part, "%m/%d/%Y:%H:%M:%S") for part in date_range.split("--")]
     if not 165 <= (end - start).total_seconds() / 3600 <= 171:
         raise ValueError("invalid log range")
-    return tuple(f"show sys log {kind} range {date_range}" for kind in LOG_TYPES)
+    # Match the severity column only. An event body may contain "err" at any level.
+    return tuple(
+        f'show sys log {kind} range {date_range} | grep -E "^[ ]*{kind} +[0-9-]+ +[0-9:]+ '
+        '+(emerg|alert|crit|err|warning|warn) "'
+        for kind in LOG_TYPES
+    )
 
 
 def now():
@@ -153,6 +158,8 @@ def drain(channel, limit, deadline, *, log=False):
     diagnostics = {"stderr": stderr} if stderr else {}
     if rc == -1 or not channel.eof_received:
         return {**diagnostics, "message": "incomplete_output"}
+    if log and any(re.search(r"(?im)^[ \t]*(?:grep:|usage: grep\b)", text) for text in (stdout, stderr)):
+        return {**diagnostics, "message": "severity_filter_rejected"}
     if log and not stdout.strip() and no_matching_logs(stderr):
         return {"stdout": stderr, "stderr": stderr}
     if log and no_matching_logs(stdout) and not stderr.strip():

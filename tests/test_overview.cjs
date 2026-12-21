@@ -35,7 +35,16 @@ function overview() {
     pair => pair.children.map(cell => cell.textContent)));
 }
 (async () => {
+  run.results.push(
+    {device_id: 1, check: "serial_inventory", values: {state: "populated"}},
+    {device_id: 1, check: "hostname_inventory", values: {metrics: {state: "mismatch",
+      netbox_hostname: "lab", collected_hostname: "aruba-lab"}}},
+    {device_id: 2, check: "model_inventory", values: {state: "matched"}},
+  );
   await context.selectExplorerRun();
+  assert.equal(overview()["NetBox SN"], "populated");
+  assert.equal(overview()["NetBox hostname"], "mismatch · NetBox lab · Device aruba-lab");
+  assert.equal(overview()["NetBox model"], undefined);
   assert.equal(elements.prophylaxisExplorerDevice.children.length, 1);
   assert.equal(elements.prophylaxisExplorerJson.hidden, true);
   assert.equal(elements.prophylaxisExplorerText.hidden, false);
@@ -92,6 +101,15 @@ function overview() {
   assert.equal(rows[0][1].textContent, "Success");
   assert.equal(rows[0][2].textContent, "No matching records");
   assert.equal(rows[1][1].textContent, "Incomplete");
+  weekly.renderWeeklyLogs({collection_window: {}, files: [
+    {log_type: "logging", status: "success", query_result: "output_received",
+      severity_counts: [0, 0, 0, 32, 9, 809, 0, 0].reduce(
+        (counts, count, level) => ({...counts, [level]: count}), {unclassified: 0})},
+  ]}, "");
+  assert.equal(rows[2][2].textContent, "41 at levels 0–4");
+  const panel = elements.prophylaxisExplorerCommands.children.at(-1);
+  assert.match(panel.children[3].textContent, /3 Error · 32.*4 Warning · 9/);
+  assert.match(panel.children[4].textContent, /Dropped 809/);
   assert.equal(rows[1][3].textContent, "12-15 09:00:00 / 12-14 08:00:00");
 }
 

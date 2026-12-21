@@ -25,7 +25,9 @@ import test_ansible_backend as backend
 import test_prophylaxis_tenants as fixtures
 
 RANGE = "12/20/2026:17:00:00--12/13/2026:17:00:00"
-WEEK = "show logging logfile start-time 2026 dec 13 17:00:00 end-time 2026 dec 20 17:00:00"
+OLD_WEEK = "show logging logfile start-time 2026 dec 13 17:00:00 end-time 2026 dec 20 17:00:00"
+PIPE = ' | include ".*-[0-4]-"'
+WEEK = OLD_WEEK + PIPE
 PLATFORM = "cisco-nxos"
 EXTRA = {
     "show clock": "12:00:00 CET Sun Dec 20 2026",
@@ -57,7 +59,7 @@ COMMANDS = (
     "show vlan brief", "show spanning-tree", "show vpc", "show ip route", *EXTRA, WEEK,
     "show ntp peer-status",
 )
-LOG = "  2026 Dec 15 14:01:02 switch %AUTH: permission denied (command timeout)\r\n"
+LOG = "  2026 Dec 15 14:01:02 switch %AUTH-3-DENIED: permission denied (command timeout)\r\n"
 
 
 def records():
@@ -96,7 +98,8 @@ class NxosTransportTests(unittest.TestCase):
     def test_pack_is_read_only_and_has_one_bounded_log(self):
         self.assertEqual(len(COMMANDS), len(set(COMMANDS)))
         self.assertTrue(all(c.startswith("show ") or c == "dir bootflash:" for c in COMMANDS))
-        self.assertFalse(any("running-config" in c or "|" in c or ";" in c for c in COMMANDS))
+        self.assertFalse(any("running-config" in c or ";" in c for c in COMMANDS))
+        self.assertEqual([c for c in COMMANDS if "|" in c], [OLD_WEEK + PIPE])
         self.assertEqual([c for c in COMMANDS if c.startswith("show logging")], [WEEK])
         self.assertNotIn("show asp drop", COMMANDS)
         self.assertNotIn("show interface transceiver details", cisco_raw_commands("cisco-ios", "full_collection"))
@@ -116,7 +119,7 @@ class NxosTransportTests(unittest.TestCase):
         exported = export_device(report)
         self.assertEqual(exported["collection_stats"]["failed"], 14)
         self.assertEqual([i["command"] for i in exported["collection_output"]],
-                         [c for c in COMMANDS if c not in EXTRA])
+                         [c.removesuffix(PIPE) for c in COMMANDS if c not in EXTRA])
         self.assertEqual(nxos_manifest(report, exported)["command_pack_version"], "1.0")
 
     def test_session_paging_control_is_nxos_only(self):
@@ -138,7 +141,7 @@ class NxosTransportTests(unittest.TestCase):
         window = collection_window(Mock(), {"site": {"time_zone": "Europe/Bratislava"}},
                                    datetime.fromisoformat("2026-03-31T12:00:00+00:00"))
         self.assertEqual(log_command(window["range"]),
-                         "show logging logfile start-time 2026 mar 24 13:00:00 end-time 2026 mar 31 14:00:00")
+                         "show logging logfile start-time 2026 mar 24 13:00:00 end-time 2026 mar 31 14:00:00" + PIPE)
         request = collector_app.CollectorRequest(
             host="192.0.2.1", port=22, platform=PLATFORM, transport="ssh", credentials={},
             collector_id="cisco_raw", check_id="full_collection", raw_mode="full_collection", nxos_log_range=RANGE)
@@ -366,6 +369,25 @@ class NxosReports(unittest.TestCase):
             self.assertEqual(item["duration_ms"], 850)
             self.assertEqual(item["raw_cli"], record["stdout"])
 
+    def test_weekly_severity_before_report_size_limit(self):
+        data = records()
+        data[-2]["stdout"] = LOG.replace("-3-", "-5-") * 20000 + LOG
+        result = self.collect(data, "COMPLETED")
+        self.assertEqual(result["collection_output"][-2]["raw_cli"], LOG)
+        manifest = self.client.get(self.member + "/logs/manifest.json", headers=self.headers).json()
+        counts = manifest["files"][0]["severity_counts"]
+        self.assertEqual((counts["3"], counts["5"]), (1, 20000))
+        txt = self.client.get(self.member.split("/reports/")[0] + "/report.txt", headers=self.headers)
+        self.assertIn("syslog_error", txt.text)
+
+    def test_no_weekly_events_at_requested_levels(self):
+        data = records()
+        data[-2]["stdout"] = LOG.replace("-3-", "-6-")
+        result = self.collect(data, "COMPLETED")
+        self.assertEqual(result["collection_output"][-2]["raw_cli"], "")
+        manifest = self.client.get(self.member + "/logs/manifest.json", headers=self.headers).json()
+        self.assertEqual(manifest["files"][0]["query_result"], "filtered_out")
+
     def test_partial_and_log_limit(self):
         data = records()
         data[0].update(message="command timeout")
@@ -434,6 +456,21 @@ class NxosReports(unittest.TestCase):
         data[-2].update(stdout="% Invalid input detected at '^' marker.")
         item = self.collect(data, "PARTIAL")["collection_output"][-2]
         self.assertEqual(item["status"], "unsupported")
+
+    def test_device_filter_empty_is_success(self):
+        data = records()
+        data[-2].update(stdout="")
+        item = self.collect(data, "COMPLETED")["collection_output"][-2]
+        self.assertEqual(item["raw_cli"], "")
+        manifest = self.client.get(self.member + "/logs/manifest.json", headers=self.headers).json()
+        self.assertEqual(manifest["files"][0]["query_result"], "no_matches")
+
+    def test_grep_error_is_not_an_empty_success(self):
+        data = records()
+        data[-2].update(stdout="grep: invalid option -- '['\nUsage: grep [OPTION]...")
+        item = self.collect(data, "PARTIAL")["collection_output"][-2]
+        self.assertEqual(item["error"], "severity_filter_rejected")
+        self.assertIsNone(item["raw_cli"])
 
     def test_missing_log(self):
         data = records()

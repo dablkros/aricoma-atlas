@@ -1,8 +1,9 @@
-"""Bounded Nexus log queries. No log parsing or unfiltered fallback."""
+"""Bounded Nexus log queries. Apply a fixed device filter and verify severity in Atlas."""
 from datetime import datetime
 import re
 
 from atlas.prophylaxis.cisco_raw import NXOS_BASE, NXOS_LOG, cisco_raw_commands
+from atlas.prophylaxis.weekly_severity import NXOS_FILTER, severity_metadata
 
 
 _MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
@@ -21,7 +22,7 @@ def log_command(date_range):
     def stamp(value):
         return f"{value.year} {_MONTHS[value.month - 1]} {value.day} {value:%H:%M:%S}"
 
-    return f"{NXOS_LOG} start-time {stamp(start)} end-time {stamp(end)}"
+    return f"{NXOS_LOG} start-time {stamp(start)} end-time {stamp(end)}{NXOS_FILTER}"
 
 
 def nxos_commands(date_range, *, plan=False):
@@ -45,7 +46,10 @@ def nxos_manifest(report, device):
             **{key: value for key, value in log.items() if key != "raw_cli"},
             "log_type": "logging", "filename": "logging.log" if content is not None else None,
             "size_bytes": len((content or "").encode("utf-8")),
-            "query_result": "output_received" if content else "unknown",
+            "query_result": ("output_received" if content else
+                             "no_matches" if log["status"] == "success" and window.get("severity_filter")
+                             else "unknown"),
+            **severity_metadata(report, log["command"], content),
             "coverage": "unverified",
             "output_completeness": "incomplete" if log["truncated"] else "unverified",
         }],

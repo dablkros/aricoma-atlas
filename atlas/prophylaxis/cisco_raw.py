@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from atlas.prophylaxis.weekly_severity import NXOS_FILTER, filter_weekly
 from atlas.prophylaxis.cisco_registry import (
     DEFAULT_CISCO_COMMAND_REGISTRY,
     ResolvedCiscoCommand,
@@ -133,6 +134,7 @@ class CiscoRawCommandResult(BaseModel):
     started_at: datetime
     finished_at: datetime
     stdout: str | None = None
+    severity_counts: dict[str, int] | None = None
     reason_code: str | None = Field(default=None, max_length=128)
     truncated: bool = False
     parser_status: Literal["not_requested", "parsed", "template_missing", "failed"] = "not_requested"
@@ -153,7 +155,10 @@ class CiscoRawCommandResult(BaseModel):
     @model_validator(mode="after")
     def validate_payload(self):
         if self.status in {"success", "truncated"}:
-            empty_log = self.command.startswith("show sys log ") and self.stdout == ""
+            empty_log = self.stdout == "" and (
+                self.command.startswith("show sys log ") or
+                (self.command.startswith(NXOS_LOG + " start-time ") and self.severity_counts is not None)
+            )
             if (not self.stdout and not empty_log) or self.reason_code is not None:
                 raise ValueError("usable command output requires stdout only")
         elif self.stdout is not None or not self.reason_code:
@@ -296,6 +301,8 @@ def classify_command_record(
         if message in {"not_executed", "missing_device_timezone", "invalid_device_timezone",
                        "ambiguous_log_range", "invalid_date_range"}:
             return CiscoRawCommandResult(**common, status="error", reason_code=message)
+        if command.endswith(NXOS_FILTER) and re.search(r"(?im)^[ \t]*(?:grep:|usage: grep\b)", stdout):
+            return CiscoRawCommandResult(**common, status="unsupported", reason_code="severity_filter_rejected")
         # Match CLI diagnostics, never historical syslog messages.
         diagnostics = [line for line in stdout.splitlines() if re.match(
             r"(?i)^\s*(?:%|syntax error|invalid (?:input|command)|permission denied|access denied|"
@@ -324,6 +331,7 @@ def classify_command_record(
                 "ssh_channel_failed": ("error", "ssh_channel_failed"),
                 "tmsh_error": ("error", "tmsh_error"),
                 "unsupported_command": ("unsupported", "unsupported_command"),
+                "severity_filter_rejected": ("unsupported", "severity_filter_rejected"),
                 "missing_device_timezone": ("error", "missing_device_timezone"),
                 "invalid_device_timezone": ("error", "invalid_device_timezone"),
                 "invalid_date_range": ("error", "invalid_date_range"),
@@ -335,13 +343,10 @@ def classify_command_record(
             from automation.library.atlas_f5_tmsh import LOG_LIMIT
             if not isinstance(raw_stdout, str):
                 return CiscoRawCommandResult(**common, status="error", reason_code="incomplete_output")
-            cleaned = stdout
-            encoded = cleaned.encode("utf-8")
-            truncated = bool(record.get("truncated")) or len(encoded) > LOG_LIMIT
-            if len(encoded) > LOG_LIMIT:
-                cleaned = encoded[:LOG_LIMIT].decode("utf-8", errors="ignore")
+            cleaned, counts, clipped = filter_weekly(stdout, nxos=False, limit=LOG_LIMIT)
+            truncated = bool(record.get("truncated")) or clipped
             return CiscoRawCommandResult(**common, status="truncated" if truncated else "success",
-                                         stdout=cleaned, truncated=truncated)
+                                         stdout=cleaned, truncated=truncated, severity_counts=counts)
         evidence = ""
     permission_pattern = _FORTIOS_PERMISSION if platform == "fortios" else _PERMISSION
     unsupported_pattern = _FORTIOS_UNSUPPORTED if platform == "fortios" else _UNSUPPORTED
@@ -362,8 +367,15 @@ def classify_command_record(
                 cleaned = cleaned.replace(secret, "<redacted>")
     else:
         cleaned = _redact(stdout if platform == "f5-big-ip-tmos" else _PROMPT_ONLY.sub("", stdout)).strip()
-    if not cleaned.strip() or (nxos_base and _PROMPT_ONLY.fullmatch(cleaned)):
+    if nxos_base and command.endswith(NXOS_FILTER) and isinstance(raw_stdout, str) and not cleaned.strip():
+        # A successful include with no matching lines returns an empty string.
+        cleaned = ""
+    elif not cleaned.strip() or (nxos_base and _PROMPT_ONLY.fullmatch(cleaned)):
         return CiscoRawCommandResult(**common, status="empty", reason_code="empty_output")
+    if nxos_base and command.startswith(NXOS_LOG + " start-time "):
+        cleaned, counts, clipped = filter_weekly(cleaned, nxos=True, limit=max_output_bytes)
+        return CiscoRawCommandResult(**common, status="truncated" if clipped else "success",
+                                     stdout=cleaned, truncated=clipped, severity_counts=counts)
     encoded = cleaned.encode("utf-8")
     if len(encoded) > max_output_bytes:
         clipped = encoded[:max_output_bytes].decode("utf-8", errors="ignore")

@@ -20,6 +20,9 @@ from atlas.prophylaxis.errors import (
     UnsupportedPlatformError,
 )
 from atlas.prophylaxis.evaluation import evaluate_uptime
+from atlas.prophylaxis.inventory import (
+    InventoryIdentity, hostname_matches, model_matches, raw_identity, valid_serial,
+)
 from atlas.prophylaxis.nxos_logs import nxos_commands
 from atlas.prophylaxis.f5_logs import collection_window, planned_logs
 from atlas.prophylaxis.models import (
@@ -101,7 +104,8 @@ logger = logging.getLogger("atlas.prophylaxis.runs")
 OPERATION = "selected_checks"
 SERIAL_INVENTORY_CHECK = CheckId.SERIAL_INVENTORY.value
 MODEL_INVENTORY_CHECK = CheckId.MODEL_INVENTORY.value
-INVENTORY_CHECKS = (SERIAL_INVENTORY_CHECK, MODEL_INVENTORY_CHECK)
+HOSTNAME_INVENTORY_CHECK = "hostname_inventory"
+INVENTORY_CHECKS = (SERIAL_INVENTORY_CHECK, MODEL_INVENTORY_CHECK, HOSTNAME_INVENTORY_CHECK)
 EXTERNAL_LIFECYCLE_CHECKS = frozenset({
     CheckId.FIRMWARE_RECOMMENDATION,
     CheckId.EOL_STATUS,
@@ -677,6 +681,7 @@ class DeviceFactsRunService:
         elif f5:
             command_specs = f5_tmsh.PACKS[mode]
             if window:
+                window = {**window, "severity_filter": "0-4"}
                 command_specs += planned_logs(window)
         elif fortios:
             command_specs = (
@@ -722,7 +727,8 @@ class DeviceFactsRunService:
         }
         if window:
             if nxos:
-                report["nxos_window"] = {**window, "pack_version": NXOS_BASE.version}
+                report["nxos_window"] = {**window, "pack_version": NXOS_BASE.version,
+                                         "severity_filter": "0-4"}
             else:
                 report["f5_window"] = window
         stage = "inventory"
@@ -977,6 +983,12 @@ class DeviceFactsRunService:
             outcome = EvaluationOutcome.WARNING if real_failures else EvaluationOutcome.PASS
             vendor = "F5" if f5 else "FortiOS" if fortios else "Check Point" if checkpoint else "Cisco"
             summary = f"{vendor} raw collection completed"
+            log_counts = [item.severity_counts for item in command_results if item.severity_counts]
+            log_metrics = {
+                f"syslog_{label}": sum(entry[key] for entry in log_counts)
+                for key, label in (("0", "emergency"), ("1", "alert"), ("2", "critical"),
+                                   ("3", "error"), ("4", "warning"), ("unclassified", "unclassified"))
+            } if log_counts else {}
             values = DiagnosticValues(
                 outcome=outcome,
                 reason_code=("command_errors_present" if real_failures else None),
@@ -991,6 +1003,7 @@ class DeviceFactsRunService:
                     "failed": real_failures,
                     "report_artifact": artifact,
                     "discovered_interfaces": len(discovered_interfaces),
+                    **log_metrics,
                 },
             )
             result = ProphylaxisCheckResult(
@@ -1005,6 +1018,15 @@ class DeviceFactsRunService:
                 values=values,
             )
             additional_results: list[ProphylaxisCheckResult] = []
+            if self.inventory_reconciliation_enabled and successful:
+                try:
+                    additional_results.extend(self._reconcile_inventory(
+                        device_id, name, management_ip, platform, raw_identity(report), source=device,
+                    ))
+                except Exception:
+                    additional_results.extend(self._inventory_errors(
+                        device_id, name, management_ip, platform, "failed", "inventory_reconciliation_failed",
+                    ))
             if fortios and mode == "identity":
                 try:
                     status_record = candidates_by_command.get(
@@ -1030,16 +1052,6 @@ class DeviceFactsRunService:
                             "vdom": "root",
                         },
                     )
-                    facts = DEVICE_FACTS_COLLECTOR.normalize(
-                        CheckId.DEVICE_FACTS, identity_raw,
-                    )
-                    additional_results.extend(self._reconcile_inventory(
-                        device_id,
-                        name,
-                        management_ip,
-                        platform,
-                        facts,
-                    ))
                     for check in (
                         CheckId.DEVICE_FACTS,
                         CheckId.OS_VERSION,
@@ -1060,14 +1072,6 @@ class DeviceFactsRunService:
                     normalized_status, normalized_code = self._classify_exception(
                         exc
                     )
-                    additional_results.extend(self._inventory_errors(
-                        device_id,
-                        name,
-                        management_ip,
-                        platform,
-                        normalized_status,
-                        normalized_code,
-                    ))
                     additional_results.extend(
                         self._check_error(
                             device_id,
@@ -1583,7 +1587,7 @@ class DeviceFactsRunService:
                         name,
                         management_ip,
                         platform,
-                        facts,
+                        facts, source=device,
                     )
                     results.extend(reconciled)
                     inventory_results.update({
@@ -2071,53 +2075,48 @@ class DeviceFactsRunService:
         )
 
     def _reconcile_inventory(
-        self,
-        device_id: int | None,
-        name: str,
-        management_ip: str | None,
-        platform: str | None,
-        facts: DeviceFactsValues,
+        self, device_id: int | None, name: str, management_ip: str | None,
+        platform: str | None, facts: DeviceFactsValues | InventoryIdentity, *, source: dict,
     ) -> tuple[ProphylaxisCheckResult, ...]:
+        identity = (device_id, name, management_ip, platform)
         if device_id is None:
-            return self._inventory_errors(
-                device_id,
-                name,
-                management_ip,
-                platform,
-                "failed",
-                "device_not_found",
-            )
+            return self._inventory_errors(*identity, "failed", "device_not_found")
         try:
             current = self.netbox.get(f"/api/dcim/devices/{device_id}/")
         except DependencyError:
-            return (
-                self._check_error(
-                    device_id,
-                    name,
-                    management_ip,
-                    platform,
-                    SERIAL_INVENTORY_CHECK,
-                    "failed",
-                    "serial_netbox_read_failed",
+            return tuple(self._check_error(
+                *identity, check, "failed", check.replace("_inventory", "_netbox_read_failed"),
+            ) for check in INVENTORY_CHECKS)
+
+        # Compare with the fresh record before deciding whether a write is safe.
+        current_id, _, current_ip, current_platform = self._identity(current)
+        if (current_id != device_id or current_platform != platform
+                or current_ip != management_ip
+                or (current.get("tenant") or {}).get("id") != (source.get("tenant") or {}).get("id")):
+            return self._inventory_errors(*identity, "failed", "netbox_target_changed")
+        if isinstance(facts, InventoryIdentity) and facts.conflicting_names:
+            return self._inventory_errors(*identity, "failed", "conflicting_device_hostnames")
+        comparisons = []
+        expected = self._normalized_inventory_value(current.get("name"))
+        if expected and facts.hostname:
+            match = hostname_matches(facts.hostname, expected)
+            outcome = EvaluationOutcome.PASS if match else EvaluationOutcome.WARNING
+            comparisons.append(ProphylaxisCheckResult(
+                device_id=device_id, device_name=name, management_ip=management_ip, platform=platform,
+                check=HOSTNAME_INVENTORY_CHECK, status="success", evaluation=outcome,
+                values=DiagnosticValues(
+                    outcome=outcome, reason_code=None if match else "hostname_mismatch",
+                    summary="Hostname matches NetBox" if match else "Hostname mismatch",
+                    metrics={"state": "matched" if match else "mismatch",
+                             "netbox_hostname": expected, "collected_hostname": facts.hostname},
                 ),
-                self._check_error(
-                    device_id,
-                    name,
-                    management_ip,
-                    platform,
-                    MODEL_INVENTORY_CHECK,
-                    "failed",
-                    "model_netbox_read_failed",
-                ),
-            )
-        return (
-            self._reconcile_serial(
-                device_id, name, management_ip, platform, facts, current,
-            ),
-            self._reconcile_model(
-                device_id, name, management_ip, platform, facts, current,
-            ),
-        )
+            ))
+        kind = current.get("device_type") or {}
+        if facts.model and isinstance(kind, dict) and (kind.get("model") or kind.get("part_number")):
+            comparisons.append(self._reconcile_model(*identity, facts, current))
+        conflict = any(item.evaluation != EvaluationOutcome.PASS for item in comparisons)
+        serial = self._reconcile_serial(*identity, facts, current, conflict=conflict)
+        return (serial, *comparisons)
 
     def _reconcile_serial(
         self,
@@ -2125,25 +2124,30 @@ class DeviceFactsRunService:
         name: str,
         management_ip: str | None,
         platform: str | None,
-        facts: DeviceFactsValues,
+        facts: DeviceFactsValues | InventoryIdentity,
         current: dict,
+        *, conflict: bool,
     ) -> ProphylaxisCheckResult:
-        collected = self._normalized_inventory_value(facts.serial_number)
-        if collected is None:
-            return self._check_error(
-                device_id,
-                name,
-                management_ip,
-                platform,
-                SERIAL_INVENTORY_CHECK,
-                "incomplete",
-                "serial_not_collected",
+        def unverified(reason, summary):
+            return self._success_result(
+                device_id, name, management_ip, platform, CheckId.SERIAL_INVENTORY,
+                DiagnosticValues(outcome=EvaluationOutcome.UNKNOWN, reason_code=reason, summary=summary),
             )
+
+        collected = valid_serial(facts.serial_number)
+        if collected is None:
+            return unverified("serial_not_collected", "No unambiguous chassis serial collected")
 
         stored = self._normalized_inventory_value(current.get("serial"))
         state = "matched"
 
         if stored is None:
+            if conflict:
+                return unverified("serial_identity_conflict", "Serial write blocked by identity mismatch")
+            if current.get("serial") not in (None, "") or "serial" not in current:
+                return unverified("serial_field_unavailable", "NetBox serial field unavailable")
+            if not self.inventory_reconciliation_enabled:
+                return unverified("serial_write_disabled", "Inventory updates disabled")
             try:
                 updated = self.netbox.patch(
                     f"/api/dcim/devices/{device_id}/",
@@ -2217,7 +2221,7 @@ class DeviceFactsRunService:
         name: str,
         management_ip: str | None,
         platform: str | None,
-        facts: DeviceFactsValues,
+        facts: DeviceFactsValues | InventoryIdentity,
         current: dict,
     ) -> ProphylaxisCheckResult:
         collected = self._normalized_inventory_value(facts.model)
@@ -2234,7 +2238,7 @@ class DeviceFactsRunService:
 
         device_type = current.get("device_type")
         stored = self._normalized_inventory_value(
-            device_type.get("model") if isinstance(device_type, dict) else None
+            (device_type.get("part_number") or device_type.get("model")) if isinstance(device_type, dict) else None
         )
         if stored is None:
             return self._check_error(
@@ -2249,7 +2253,7 @@ class DeviceFactsRunService:
 
         state = (
             "matched"
-            if stored.casefold() == collected.casefold()
+            if model_matches(platform, collected, stored)
             else "mismatch"
         )
         outcome = (

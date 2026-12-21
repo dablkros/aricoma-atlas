@@ -4,6 +4,7 @@ from datetime import date
 import re
 
 from atlas.integrations.cisco_support import CiscoSupportAPIError
+from atlas.prophylaxis.inventory import cisco_chassis, model_matches
 from atlas.prophylaxis.overview import overview
 
 
@@ -11,27 +12,18 @@ def verified_pid(report, device):
     inventory = report["outputs"].get("show inventory", {})
     if inventory.get("status") != "success" or inventory.get("truncated"):
         return None
-    # Match the chassis and its own PID line, never a fan or a transceiver.
-    entries = re.findall(
-        r'^[ \t]*NAME:[ \t]*"(?:Chassis|System|Switch(?: 1)?|1|Chassis 1)"[^\n]*\n'
-        r'[ \t]*PID:[ \t]*([A-Z0-9][A-Z0-9._-]{0,63})[ \t]*,[^\n]*?\bSN:[ \t]*([^,\s]*)',
-        (inventory.get("stdout") or "")[:262144], re.I | re.M,
-    )
-    if len(entries) != 1:
+    pid, serial = cisco_chassis(inventory.get("stdout") or "")
+    if not pid or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", pid):
         return None
-    pid, serial = (value.upper() for value in entries[0])
+    pid = pid.upper()
     expected = str(device.get("serial") or "").strip().upper()
-    if expected and expected != serial:
+    if expected and expected != (serial or "").upper():
         return None
     kind = device.get("device_type")
     if not isinstance(kind, dict):
         return None
     model = str(kind.get("part_number") or kind.get("model") or "").strip().upper()
-    aliases = {pid}
-    nexus = re.fullmatch(r"N[39]K-C(\d[A-Z0-9.-]*)", pid)
-    if nexus and report["device"]["platform"] == "cisco-nxos":
-        aliases.update({"NEXUS " + nexus[1], "C" + nexus[1]})
-    return pid if model in aliases else None
+    return pid if model_matches(report["device"]["platform"], pid, model) else None
 
 
 def installed_release(report):
