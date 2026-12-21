@@ -6,6 +6,7 @@
     username: "{{ lookup('ansible.builtin.env', 'ATLAS_DEVICE_USERNAME') }}"
     password: "{{ lookup('ansible.builtin.env', 'ATLAS_DEVICE_PASSWORD') }}"
     mode: "{{ atlas_f5_mode }}"
+    log_range: "{{ atlas_f5_log_range | default('') }}"
     max_bytes: "{{ atlas_f5_max_bytes | int }}"
     connect_timeout: "{{ ansible_connect_timeout | int }}"
     command_timeout: "{{ ansible_command_timeout | int }}"

@@ -17,11 +17,13 @@ from atlas.prophylaxis.errors import (
     ConnectionTimeoutError,
     HostKeyMismatchError,
     HostKeyUnknownError,
+    NxosResultStorageError,
     SSH_AUTH_ERRORS,
     SSHNegotiationFailedError,
 )
 from atlas.prophylaxis.models import CheckId, CollectorId, RawCollectorResult
 from atlas.prophylaxis.platforms import AnsiblePlatformProfile
+from atlas.prophylaxis.nxos_logs import nxos_commands
 from atlas.prophylaxis.cisco_raw import cisco_raw_commands
 from atlas.prophylaxis.checkpoint_raw import checkpoint_raw_commands
 from atlas.prophylaxis.fortios_raw import (
@@ -340,6 +342,8 @@ class AnsibleBackend:
         telnet_fallback_port: int | None = None,
         device_model: str | None = None,
         raw_mode: str | None = None,
+        f5_log_range: str = "",
+        nxos_log_range: str = "",
         collection_profile: str | None = None,
     ) -> RawCollectorResult:
         if collector_id is None:
@@ -394,11 +398,15 @@ class AnsibleBackend:
             private_dir = Path(temporary)
             os.chmod(private_dir, 0o700)
             f5 = collector_id == CollectorId.F5_RAW
+            nxos = (collector_id == CollectorId.CISCO_RAW and profile.slug == "cisco-nxos"
+                    and raw_mode == "full_collection")
             strict = self.strict_host_keys or f5
             home = self._prepare_home(private_dir, require_keys=f5)
             local_tmp = private_dir / "local-tmp"
             local_tmp.mkdir(mode=0o700)
             raw_result_file = private_dir / ("f5-raw-result.json" if f5 else "fortios-raw-result.json")
+            if nxos:
+                raw_result_file = private_dir / "nxos-raw-result.json"
             ssh_config_file = None
             if profile.legacy_ciphers or profile.legacy_macs:
                 ssh_config_file = home / ".ssh" / "config"
@@ -465,6 +473,7 @@ class AnsibleBackend:
                             "atlas_transport": transport,
                             "atlas_device_model": device_model or "",
                             "atlas_cisco_raw_commands": list(
+                                nxos_commands(nxos_log_range) if nxos else
                                 cisco_raw_commands(profile.slug, raw_mode or "identity")
                             ) if collector_id == CollectorId.CISCO_RAW else [],
                             "atlas_checkpoint_raw_commands": list(
@@ -484,9 +493,11 @@ class AnsibleBackend:
                             ),
                             **({
                                 "atlas_f5_mode": raw_mode,
+                                "atlas_f5_log_range": f5_log_range,
                                 "atlas_f5_max_bytes": self.raw_command_max_bytes,
                                 "ansible_become": False,
                             } if f5 else {}),
+                            **({"atlas_nxos_base": True} if nxos else {}),
                             "atlas_raw_result_path": str(raw_result_file),
                         },
                         envvars=environment,
@@ -530,6 +541,11 @@ class AnsibleBackend:
 
             if getattr(result, "status", None) != "successful" or getattr(result, "rc", 1) != 0:
                 failure = _failure_from_event(captured_failure)
+                # A delegated copy can report localhost as UNREACHABLE even
+                # after all switch commands succeeded. Never retry SSH for it.
+                task = (captured_failure or {}).get("event_data", {}).get("task", "")
+                if nxos and str(task).endswith("Save NX-OS output on the controller outside Runner events"):
+                    failure = NxosResultStorageError()
                 logger.warning(
                     "ansible_execution_failed",
                     extra={
@@ -599,9 +615,11 @@ class AnsibleBackend:
                     raise failure
             if captured_result is None:
                 raise AnsibleExecutionError()
-            if collector_id == CollectorId.FORTIOS_RAW or f5:
+            if collector_id == CollectorId.FORTIOS_RAW or f5 or nxos:
                 try:
                     if raw_result_file.is_symlink() or not raw_result_file.is_file():
+                        raise AnsibleExecutionError()
+                    if (f5 or nxos) and raw_result_file.stat().st_size > 256 * 1024 * 1024:
                         raise AnsibleExecutionError()
                     if raw_result_file.stat().st_mode & 0o077:
                         raise AnsibleExecutionError()
@@ -614,8 +632,19 @@ class AnsibleBackend:
                         **captured_result,
                         "data": protected_data,
                     }
-                except (OSError, ValueError, json.JSONDecodeError):
+                except (OSError, ValueError, AnsibleExecutionError):
+                    if nxos:
+                        raise NxosResultStorageError() from None
                     raise AnsibleExecutionError() from None
+            if nxos:
+                records = protected_data.get("commands")
+                if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
+                    raise NxosResultStorageError()
+                if records and all(item.get("message") and not item.get("stdout") for item in records):
+                    failure = _failure_from_event({"event_data": {"res": {"msg": records[0]["message"]}}})
+                    if isinstance(failure, (AuthenticationFailedError, HostKeyUnknownError,
+                                            HostKeyMismatchError, ConnectionFailedError, SSHNegotiationFailedError)):
+                        raise failure
             if "collector" not in captured_result and "check" in captured_result:
                 captured_result = {
                     **captured_result,

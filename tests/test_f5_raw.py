@@ -68,7 +68,7 @@ class F5Tests(unittest.TestCase):
     def test_native_sequential_reuse_redaction_large_output_and_cleanup(self):
         certs = b"cert\n" * 190000 + b"ENDCERT"
         channels = [Channel(b"fixture-user fixture-secret"), Channel(stderr=b"Syntax Error: unexpected argument")]
-        channels += [Channel() for _ in range(8)] + [Channel(certs)]
+        channels += [Channel() for _ in range(len(tmsh.FULL) - 3)] + [Channel(certs)]
         opened = []
 
         def start(timeout):
@@ -86,7 +86,7 @@ class F5Tests(unittest.TestCase):
             client.load_host_keys.assert_called_once_with("mocked")
             self.assertIsInstance(client.set_missing_host_key_policy.call_args.args[0], paramiko.RejectPolicy)
             factory.return_value.__exit__.assert_called_once()
-        self.assertEqual(len(opened), 11)
+        self.assertEqual(len(opened), 43)
         self.assertEqual(tuple(c.command for c in opened), tmsh.FULL)
         self.assertEqual(opened[0].command, "show sys version")
         self.assertEqual(opened[-1].command, "cd /; list sys file ssl-cert recursive")
@@ -201,7 +201,8 @@ class F5Tests(unittest.TestCase):
         }
         records = [dict(command=c, stdout="ok", started_at="2026-12-16T12:00:00Z",
                         finished_at="2026-12-16T12:00:01Z") for c in tmsh.FULL]
-        for i, error in enumerate(("command timeout", "permission denied", "output_limit_exceeded")):
+        for i, error in enumerate(("command timeout", "permission denied", "output_limit_exceeded",
+                                   "unsupported_command")):
             records[i].update(message=error, failed=True)
         records[-1]["stdout"] = "cert\n" * 180000 + "ENDCERT"
         backend, bao = Mock(), Mock()
@@ -231,7 +232,7 @@ class F5Tests(unittest.TestCase):
             item, = payload["devices"]
             self.assertEqual(set(item), {"hostname", "ip_address", "device_type", "vendor", "model",
                                          "platform", "driver", "collection_stats", "collection_output"})
-            self.assertEqual(item["collection_stats"], {"status": "partial", "successful": 8, "failed": 3})
+            self.assertEqual(item["collection_stats"], {"status": "partial", "successful": 39, "failed": 11})
             output = item["collection_output"]
             self.assertEqual(set(output[0]), {"command", "status", "duration_ms", "timestamp_start",
                                               "timestamp_end", "truncated", "raw_cli", "error"})
@@ -239,6 +240,11 @@ class F5Tests(unittest.TestCase):
             self.assertIsNone(output[0]["raw_cli"])
             self.assertEqual(output[1]["status"], "permission_denied")
             self.assertTrue(output[2]["truncated"])
+            self.assertEqual(output[3]["status"], "unsupported")
+            self.assertEqual(output[4]["status"], "success")
+            self.assertEqual(len(output), 50)
+            self.assertTrue(all(i["error"] == "missing_device_timezone" for i in output[-7:]))
+            output = output[:-7]
             self.assertEqual(output[-1]["duration_ms"], 1000)
             self.assertEqual(output[-1]["raw_cli"], records[-1]["stdout"])
             self.assertIsNone(output[-1]["error"])

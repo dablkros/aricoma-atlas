@@ -312,6 +312,28 @@ Cisco CBS facts collector zachováva výstupy `show system`, `show version` a
 v `show inventory`, pretože NTC katalóg nemá pre túto dvojicu platformy a
 príkazu šablónu.
 
+### Kontrola inventára pri zbere
+
+Pri zapnutej kontrole inventára používajú Identity & inventory, Full Collection
+a normalizované device facts spoločné pravidlá. Atlas znovu načíta zariadenie
+podľa NetBox ID a skontroluje tenanta, platformu a primárnu IP. Pri zmene cieľa
+zápis zastaví. Zapisuje iba pole `serial` a iba vtedy, keď ho NetBox vrátil
+prázdne, SN šasi je jednoznačné a dostupné porovnania si neprotirečia.
+Zápis overí podľa odpovede PATCH. Čítanie a zápis sú samostatné požiadavky.
+
+- `serial_inventory` hlási doplnenie, zhodu alebo nezhodu. Nejednoznačné SN
+  a blokovaný zápis ostanú neoverené. Existujúce SN sa automaticky neopravuje.
+- `hostname_inventory` porovnáva názvy bez ohľadu na veľkosť písmen. Krátky
+  názov môže zodpovedať FQDN. Pri dvoch FQDN sa kontroluje aj doména.
+- `model_inventory` porovná model alebo PID s typom zariadenia v NetBoxe.
+  Chýbajúci názov či model neblokuje doplnenie SN. Nezhoda ho blokuje.
+- Pri novej platforme pridaj dôkaz o šasi do `inventory.raw_identity` alebo
+  overeného kolektora device facts. Otestuj aj neúplný výstup a viac šasi.
+  Na Cisco je zdrojom SN šasi `show inventory`. Processor Board ID sa môže
+  zobraziť v prehľade, ale sám o sebe nestačí na zápis do NetBoxu.
+
+Výsledky sú dostupné v Browse reports a TXT. Otvorenie reportu nemení NetBox.
+
 Primárne zdroje:
 
 - [Ansible Runner Python interface](https://docs.ansible.com/projects/runner/en/latest/python_interface/)
@@ -466,6 +488,26 @@ Chýbajúce hodnoty zostanú `null`; nevypĺňajú sa odhadom.
 
 SQLite používa všeobecnú tabuľku `check_results`. Pri prvom otvorení migruje
 existujúce CPU riadky z `cpu_check_results` na check ID `cpu_utilization`.
+
+## Browse reports a identita zariadenia
+
+Pri otvorení reportu Atlas doplní **Overview** z úspešných a neskrátených
+výstupov identifikačných príkazov. Použije uložené štruktúrované hodnoty
+a doplní chýbajúce údaje z CLI pre Cisco IOS, IOS-XE, NX-OS, ASA, CBS,
+Catalyst 1200/1300, FortiOS, Check Point Gaia a F5 BIG-IP TMOS. Logy,
+certifikáty a údaje susedného člena HA sa na identifikáciu nepoužívajú.
+Zobrazenie nemení NetBox, pôvodný report ani JSON export Atlas 1.0.
+
+**Hostname** je meno v inventári. Odlišné meno zo zariadenia sa zobrazí ako
+**Reported hostname**. **Collection mode** označuje režim behu. Explicitný
+profil sa uvádza osobitne, ak je uložený. Hodnoty bez zdroja zostanú
+**Not collected**. Čas na hodinách F5 neurčuje uptime. BIOS zariadenia
+NX-OS neurčuje build operačného systému.
+
+Pre úspešné kontroly `device_facts` vrátane Aruba AOS-CX je v zozname
+reportov voľba **Device facts · entire run**. Obsahuje údaje zo zvoleného
+behu naprieč lokalitami. Pri tejto voľbe je dostupný textový súhrn behu.
+Na stiahnutie JSON vyber konkrétny CLI report lokality.
 
 ## Pripnuté dependencies
 

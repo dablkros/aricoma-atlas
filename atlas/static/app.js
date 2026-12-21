@@ -2719,6 +2719,7 @@ function renderReportSummary(summary) {
     ["Commands attempted", summary.commands_attempted],
     ["Commands successful", summary.commands_successful],
     ["Unsupported", summary.commands_unsupported], ["Failed", summary.commands_failed],
+    ...(summary.commands_skipped ? [["Skipped", summary.commands_skipped]] : []),
     ["Parsed", summary.parsing_successful], ["No parser", summary.parsing_unavailable],
     ["Parse failures", summary.parsing_failed],
   ];
@@ -2821,18 +2822,99 @@ async function loadRawCommand(button, pre, command) {
     const runId = elements.prophylaxisExplorerRun.value;
     const artifact = elements.prophylaxisExplorerReport.value;
     const deviceId = elements.prophylaxisExplorerDevice.value;
+    const full = state.prophylaxisExplorerDevice?.nxos_window ? "&full=true" : "";
     const payload = await apiRequest(
-      `/api/prophylaxis/runs/${runId}/reports/${encodeURIComponent(artifact)}/devices/${deviceId}/commands/${encodeURIComponent(command.command_id)}?limit=65536`,
+      `/api/prophylaxis/runs/${runId}/reports/${encodeURIComponent(artifact)}/devices/${deviceId}/commands/${encodeURIComponent(command.command_id)}?limit=65536${full}`,
       { headers: prophylaxisHeaders() },
     );
     pre.textContent = payload.raw_output || "No raw output was stored.";
     pre.hidden = false;
-    button.textContent = payload.raw_response_truncated ? "Raw output loaded (bounded)" : "Raw output loaded";
+    button.textContent = payload.truncated ? "Raw output truncated during collection"
+      : payload.raw_response_truncated ? "Raw output loaded (bounded)" : "Raw output loaded";
   } catch (error) {
     button.disabled = false;
     button.textContent = "Retry raw output";
     toast(error.safeMessage || "Raw command output is unavailable.", "error");
   }
+}
+
+function renderWeeklyLogs(manifest, needle) {
+  const panel = document.createElement("section");
+  panel.className = "report-command";
+  const {start, end, device_timezone: zone, error} = manifest.collection_window;
+  const heading = document.createElement("strong");
+  heading.textContent = `${manifest.hostname} · 168 hours · ${zone || "Time zone unavailable"}`;
+  const period = document.createElement("p");
+  period.textContent = `${start} – ${end}${error ? " · " + error : ""}`;
+  const note = document.createElement("p");
+  note.className = "field-help";
+  note.textContent = manifest.command_pack === "cisco-nxos-base"
+    ? "The interval is the requested window. Coverage, retention and completeness are unverified."
+    : "The interval is the requested window. Timestamps appear in file order, without a year. Coverage, retention and completeness are unverified.";
+  panel.append(heading, period, note);
+  const filtered = manifest.files.filter(file => file.severity_counts);
+  if (filtered.length) {
+    const total = key => filtered.reduce((sum, file) => sum + file.severity_counts[key], 0);
+    const summary = document.createElement("p");
+    summary.textContent = ["0 Emergency", "1 Alert", "2 Critical", "3 Error", "4 Warning"]
+      .map((label, index) => label + " · " + total(index).toLocaleString()).join("   |   ");
+    const policy = document.createElement("p");
+    policy.className = "field-help";
+    const source = manifest.command_pack === "cisco-nxos-base" ? "NX-OS" : "F5 TMSH";
+    policy.textContent = (manifest.collection_window.severity_filter
+      ? source + " filters levels 0–4 before transfer. Atlas then dropped "
+      : "Only levels 0–4 are stored. Dropped ") +
+      (total(5) + total(6) + total(7)).toLocaleString() + " lower-priority events and " +
+      total("unclassified").toLocaleString() + " unclassified lines. Counts precede report size limits.";
+    panel.append(summary, policy);
+  }
+  const artifact = encodeURIComponent(elements.prophylaxisExplorerReport.value);
+  const base = `/api/prophylaxis/runs/${manifest.run_id}/reports/${artifact}/devices/${manifest.device_id}/logs/`;
+  function download(name, label) {
+    const link = document.createElement("a");
+    link.className = "button button-secondary";
+    link.href = base + encodeURIComponent(name);
+    link.download = `${manifest.device_id}-${name}`;
+    link.textContent = label;
+    link.addEventListener("click", downloadProtectedReport);
+    return link;
+  }
+  const table = document.createElement("table");
+  const header = table.createTHead().insertRow();
+  for (const label of ["Log", "Execution", "Result", "First / last timestamp", "Size", "File"]) {
+    const cell = document.createElement("th");
+    cell.textContent = label;
+    header.append(cell);
+  }
+  const body = table.createTBody();
+  for (const file of manifest.files) {
+    if (needle && !file.log_type.includes(needle)) continue;
+    const row = body.insertRow();
+    row.insertCell().textContent = file.log_type;
+    const status = error || file.error === "not_executed" ? "Skipped" :
+      file.truncated ? "Incomplete" : file.status === "success" ? "Success" : "Failed";
+    row.insertCell().textContent = file.error ? `${status} · ${file.error}` : status;
+    const results = {no_matches: "No matching records", empty_output: "Empty output",
+      records_observed: "Records observed", output_received: "Output received",
+      filtered_out: "No events at levels 0–4", unclassified: "Unrecognized severity"};
+    const counts = file.severity_counts;
+    const matched = counts && [0, 1, 2, 3, 4].reduce((sum, key) => sum + counts[key], 0);
+    const result = matched ? matched.toLocaleString() + " at levels 0–4" : results[file.query_result] || "Unknown";
+    row.insertCell().textContent = counts?.unclassified
+      ? result + " · " + counts.unclassified.toLocaleString() + " unclassified" : result;
+    row.insertCell().textContent = file.first_timestamp_in_output
+      ? `${file.first_timestamp_in_output} / ${file.last_timestamp_in_output}` : "—";
+    row.insertCell().textContent = file.filename ? `${file.size_bytes.toLocaleString()} B` : "—";
+    const action = row.insertCell();
+    if (file.filename) action.append(download(file.filename, "Download"));
+    else action.textContent = "—";
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "table-wrap";
+  wrap.append(table);
+  panel.append(wrap, download("logs.zip", "Download all logs (.zip)"),
+    download("manifest.json", "Download manifest"));
+  elements.prophylaxisExplorerCommands.append(panel);
 }
 
 function renderReportCommands() {
@@ -2841,19 +2923,26 @@ function renderReportCommands() {
   if (!report) return;
   const category = state.prophylaxisExplorerCategory;
   const needle = elements.prophylaxisExplorerFilter.value.trim().toLowerCase();
+  if (category === "weekly_logs") return renderWeeklyLogs(report.weekly_logs, needle);
   if (category === "overview") {
     const overview = document.createElement("dl");
     overview.className = "result-summary report-device-overview";
     const device = report.device || {};
-    const versionResult = (report.outputs || []).find((item) =>
-      ["device_version", "checkpoint_version"].includes(item.command_id));
-    const versionFacts = versionResult?.structured_data?.[0] || {};
-    const versionNormalized = versionResult?.normalized_data || {};
-    const inventoryResult = (report.outputs || []).find((item) =>
-      ["hardware_inventory", "checkpoint_asset"].includes(item.command_id));
-    const inventoryFacts = inventoryResult?.normalized_data?.items?.find((item) => item.serial_number)
-      || inventoryResult?.normalized_data?.items?.[0]
-      || inventoryResult?.normalized_data || {};
+    const facts = report.identity || {};
+    const uptime = Number.isInteger(facts.uptime_seconds)
+      ? formatUptimeSeconds(facts.uptime_seconds) : facts.uptime;
+    const support = report.cisco_support || {};
+    const inventory = [];
+    const checks = (reportExplorerRun()?.results || []).filter(
+      (row) => device.netbox_id && row.device_id === device.netbox_id);
+    for (const [field, label] of [["serial", "SN"], ["hostname", "hostname"], ["model", "model"]]) {
+      const row = checks.find((item) => item.check === field + "_inventory");
+      if (!row) continue;
+      const data = row.values?.metrics || row.values || {};
+      const values = [data["netbox_" + field], data["collected_" + field]];
+      const detail = data.state === "mismatch" ? " · NetBox " + values[0] + " · Device " + values[1] : "";
+      inventory.push(["NetBox " + label, titleCase(data.state || row.values?.reason_code || row.error || row.status) + detail]);
+    }
     const collectedOutputs = report.outputs || [];
     const parserEligible = collectedOutputs.filter((item) =>
       item.parsing_status && item.parsing_status !== "skipped");
@@ -2863,19 +2952,39 @@ function renderReportCommands() {
       : "No verified parsers requested";
     for (const [label, value] of [
       ["Hostname", device.hostname], ["Management IP", device.management_ip],
-      ["Platform", device.platform], ["Model", device.device_type],
-      ["Collection profile", device.collection_profile],
-      ["Software version", versionNormalized.os_version || versionFacts.version || versionFacts.software_version || versionFacts.sw_version],
-      ["Build", versionNormalized.os_build || versionFacts.build],
-      ["Serial number", versionFacts.serial || inventoryFacts.serial_number],
-      ["Uptime", versionFacts.uptime],
-      ["Parser coverage", parserCoverage],
-      ["Collection", report.collection?.status], ["Transport", report.connection?.transport],
+      ["Platform", device.platform], ["Model", device.device_type || facts.model],
+      ...(facts.hostname && facts.hostname !== device.hostname ? [["Reported hostname", facts.hostname]] : []),
+      ...(device.collection_profile ? [["Collection profile", device.collection_profile]] : []),
+      ["Collection mode", titleCase(report.mode || "device_facts")],
+      ["Software version", facts.os_version],
+      ...(device.platform === "cisco-nxos" && !facts.os_build && facts.boot_image
+        ? [["Boot image", facts.boot_image]] : [["Build", facts.os_build]]),
+      ["Serial number", facts.serial_number], ["Uptime", uptime],
+      ...(report.outputs?.length ? [["Parser coverage", parserCoverage]] : []),
+      ["Collection", report.collection?.status],
+      ...inventory,
+      ...[
+        ["Cisco Support", support.status], ["Chassis PID", support.pid],
+        ["Hardware EoX", support.hardware_eox], ["Software EoX", support.software_eox],
+        ["Software Suggestion", support.software_suggestion],
+      ].filter(([, value]) => value),
+      ...(report.connection?.transport ? [["Transport", report.connection.transport]] : []),
     ]) {
       const item = document.createElement("div");
       const term = document.createElement("dt");
       const description = document.createElement("dd");
-      term.textContent = label; description.textContent = value || "Not collected";
+      term.textContent = label; description.textContent = value ?? "Not collected";
+      if (["Hardware EoX", "Software EoX", "Software Suggestion"].includes(label)) {
+        item.className = "report-support-row";
+      }
+      if (label === "Software EoX" && support.guide?.startsWith("https://www.cisco.com/")) {
+        const link = document.createElement("a");
+        link.href = support.guide;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "NX-OS lifecycle guide";
+        description.append(" · ", link);
+      }
       item.append(term, description); overview.append(item);
     }
     elements.prophylaxisExplorerCommands.append(overview);
@@ -2931,6 +3040,7 @@ function renderReportCommands() {
 function renderReportCategories() {
   const device = state.prophylaxisExplorerDevice;
   const categories = ["overview", ...new Set((device?.outputs || []).map((item) => item.category).filter(Boolean))];
+  if (device?.weekly_logs) categories.push("weekly_logs");
   if (device?.ignored_commands?.length) categories.push("unsupported");
   const buttons = categories.map((category) => {
     const button = document.createElement("button");
@@ -2946,9 +3056,32 @@ function renderReportCategories() {
   elements.prophylaxisExplorerCategories.replaceChildren(...buttons);
 }
 
+function savedDeviceFacts(run) {
+  return (run?.results || []).filter((item) =>
+    item.check === "device_facts" && item.status === "success" && item.device_id && item.facts);
+}
+
+function showSavedFacts(result) {
+  state.prophylaxisExplorerDevice = {
+    identity: result.facts, mode: "device_facts", collection: {status: result.status},
+    device: {netbox_id: result.device_id, hostname: result.device_name, management_ip: result.management_ip, platform: result.platform},
+  };
+  state.prophylaxisExplorerCategory = "overview";
+  renderReportCategories();
+  renderReportCommands();
+}
+
 async function loadReportDevice() {
+  elements.prophylaxisExplorerCommands.replaceChildren();
+  elements.prophylaxisExplorerCategories.replaceChildren();
+  state.prophylaxisExplorerDevice = null;
   const deviceId = elements.prophylaxisExplorerDevice.value;
   if (!deviceId) return;
+  if (elements.prophylaxisExplorerReport.value === "device-facts") {
+    const saved = savedDeviceFacts(reportExplorerRun()).find((item) => String(item.device_id) === deviceId);
+    if (saved) showSavedFacts(saved);
+    return;
+  }
   setReportExplorerBusy(true);
   try {
     state.prophylaxisExplorerDevice = await apiRequest(
@@ -2963,10 +3096,28 @@ async function loadReportDevice() {
 }
 
 async function loadReportSummary() {
+  elements.prophylaxisExplorerCommands.replaceChildren();
+  elements.prophylaxisExplorerCategories.replaceChildren();
+  state.prophylaxisExplorerDevice = null;
   elements.prophylaxisExplorerJson.download = "";
   elements.prophylaxisExplorerText.download = "";
   const artifact = elements.prophylaxisExplorerReport.value;
+  elements.prophylaxisExplorerJson.hidden = true;
+  elements.prophylaxisExplorerText.hidden = true;
+  elements.prophylaxisExplorerDevice.replaceChildren();
+  elements.prophylaxisExplorerSummary.replaceChildren();
   if (!artifact) return;
+  if (artifact === "device-facts") {
+    const run = reportExplorerRun();
+    const saved = savedDeviceFacts(run);
+    elements.prophylaxisExplorerDevice.replaceChildren(...saved.map((item) =>
+      new Option(`${item.device_name} · ${item.platform || "unknown platform"}`, item.device_id)));
+    elements.prophylaxisExplorerText.download = `${run.run_id}.txt`;
+    elements.prophylaxisExplorerText.href = `/api/prophylaxis/runs/${run.run_id}/report.txt`;
+    elements.prophylaxisExplorerText.hidden = false;
+    await loadReportDevice();
+    return;
+  }
   setReportExplorerBusy(true);
   try {
     const runId = elements.prophylaxisExplorerRun.value;
@@ -2979,6 +3130,8 @@ async function loadReportSummary() {
     elements.prophylaxisExplorerDevice.replaceChildren(...summary.devices.map((device) => new Option(
       `${device.hostname} · ${device.platform || "unknown platform"}`, device.netbox_id,
     )));
+    elements.prophylaxisExplorerJson.hidden = false;
+    elements.prophylaxisExplorerText.hidden = false;
     elements.prophylaxisExplorerJson.download = artifact;
     elements.prophylaxisExplorerText.download = `${runId}.txt`;
     elements.prophylaxisExplorerJson.href = `/api/prophylaxis/runs/${runId}/reports/${encodeURIComponent(artifact)}/download`;
@@ -2993,10 +3146,15 @@ async function loadReportSummary() {
 async function selectExplorerRun() {
   const run = reportExplorerRun();
   const reports = run?.raw_reports || [];
-  elements.prophylaxisExplorerReport.replaceChildren(...reports.map((report) => new Option(
-    `${report.tenant} / ${report.site} · ${report.device_count} devices`, report.artifact,
-  )));
-  if (reports.length) await loadReportSummary();
+  elements.prophylaxisExplorerReport.replaceChildren(...reports.map((report) => {
+    const part = report.artifact.match(/-part-(\d+)Z\.json$/)?.[1];
+    const label = `${report.tenant} / ${report.site} · ${report.device_count} devices`;
+    return new Option(part ? `${label} · Part ${part}` : label, report.artifact);
+  }));
+  if (savedDeviceFacts(run).length) {
+    elements.prophylaxisExplorerReport.add(new Option("Device facts · entire run", "device-facts"));
+  }
+  await loadReportSummary();
 }
 
 async function openReportExplorer() {
@@ -3009,7 +3167,7 @@ async function openReportExplorer() {
   setReportExplorerBusy(true);
   try {
     state.prophylaxisExplorerRuns = await apiRequest("/api/prophylaxis/runs?limit=50", { headers: prophylaxisHeaders() });
-    const runs = state.prophylaxisExplorerRuns.filter((run) => run.raw_reports?.length);
+    const runs = state.prophylaxisExplorerRuns.filter((run) => run.raw_reports?.length || savedDeviceFacts(run).length);
     elements.prophylaxisExplorerRun.replaceChildren(...runs.map((run) => new Option(
       `${runScope(run)} · ${run.started_at || run.created_at} · ${run.status} · ${run.run_id}`, run.run_id,
     )));
@@ -3027,12 +3185,12 @@ async function downloadProtectedReport(event) {
   event.preventDefault();
   try {
     const target = event.currentTarget;
-    const json = target === elements.prophylaxisExplorerJson;
     const filename = target.download;
-    if (!filename || !filename.endsWith(json ? ".json" : ".txt")) throw new Error("download_failed");
+    const mime = {json: "application/json", txt: "text/plain", log: "text/plain", zip: "application/zip"}[filename?.split(".").pop()];
+    if (!mime) throw new Error("download_failed");
     const response = await fetch(target.href, { headers: prophylaxisHeaders() });
     const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
-    if (!response.ok || type !== (json ? "application/json" : "text/plain")) throw new Error("download_failed");
+    if (!response.ok || type !== mime) throw new Error("download_failed");
     const url = URL.createObjectURL(await response.blob());
     const link = document.createElement("a");
     link.href = url;

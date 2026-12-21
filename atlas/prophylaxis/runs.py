@@ -20,6 +20,11 @@ from atlas.prophylaxis.errors import (
     UnsupportedPlatformError,
 )
 from atlas.prophylaxis.evaluation import evaluate_uptime
+from atlas.prophylaxis.inventory import (
+    InventoryIdentity, hostname_matches, model_matches, raw_identity, valid_serial,
+)
+from atlas.prophylaxis.nxos_logs import nxos_commands
+from atlas.prophylaxis.f5_logs import collection_window, planned_logs
 from atlas.prophylaxis.models import (
     CheckId,
     CollectionStatus,
@@ -40,12 +45,18 @@ from atlas.prophylaxis.models import (
 from atlas.prophylaxis.charts import render_metric_svg
 from atlas.prophylaxis.cisco_raw import (
     CISCO_RAW_PLATFORMS,
+    CISCO_COMMAND_REGISTRY,
+    NXOS_BASE,
+    NXOS_LONG_OUTPUT_BYTES,
     CISCO_RAW_SCHEMA_VERSION,
     CiscoRawDeviceReport,
     cisco_raw_commands,
     classify_command_record,
     parse_command_output,
     site_artifact_name,
+)
+from atlas.prophylaxis.cisco_report import (
+    eox_summary, installed_release, suggestion_summary, verified_pid,
 )
 from atlas.prophylaxis.cisco_logs import enrich_cisco_log_results
 from automation.library import atlas_f5_tmsh as f5_tmsh
@@ -93,7 +104,8 @@ logger = logging.getLogger("atlas.prophylaxis.runs")
 OPERATION = "selected_checks"
 SERIAL_INVENTORY_CHECK = CheckId.SERIAL_INVENTORY.value
 MODEL_INVENTORY_CHECK = CheckId.MODEL_INVENTORY.value
-INVENTORY_CHECKS = (SERIAL_INVENTORY_CHECK, MODEL_INVENTORY_CHECK)
+HOSTNAME_INVENTORY_CHECK = "hostname_inventory"
+INVENTORY_CHECKS = (SERIAL_INVENTORY_CHECK, MODEL_INVENTORY_CHECK, HOSTNAME_INVENTORY_CHECK)
 EXTERNAL_LIFECYCLE_CHECKS = frozenset({
     CheckId.FIRMWARE_RECOMMENDATION,
     CheckId.EOL_STATUS,
@@ -165,6 +177,7 @@ class DeviceFactsRunService:
         self._raw_device_reports: list[dict] = []
         self._active_run_id = None
         self._active_run_started_at: datetime | None = None
+        self._site_windows = {}
 
     @staticmethod
     def _tenant(device: dict) -> tuple[int, str] | None:
@@ -295,6 +308,10 @@ class DeviceFactsRunService:
             with self._raw_report_lock:
                 self._active_run_id = None
                 self._active_run_started_at = None
+                self._site_windows.clear()
+                for report in self._raw_device_reports:
+                    if "_weekly_stream" in report:
+                        report["_weekly_stream"].close()
                 self._raw_device_reports = []
 
     def _device_failure_results(
@@ -615,6 +632,8 @@ class DeviceFactsRunService:
         validated = CiscoRawDeviceReport.model_validate(report).model_dump(
             mode="json", exclude_none=True,
         )
+        if (validated.get("f5_window") or validated.get("nxos_window")) and self._active_run_id is not None:
+            validated = self.store.stage_weekly_report(self._active_run_id, validated)
         with self._raw_report_lock:
             self._raw_device_reports.append(validated)
 
@@ -630,7 +649,9 @@ class DeviceFactsRunService:
         fortios = platform in FORTIOS_RAW_PLATFORMS
         f5 = platform == f5_tmsh.PLATFORM
         checkpoint = platform in CHECKPOINT_RAW_PLATFORMS
-        collection_profile = None
+        nxos = platform == "cisco-nxos" and mode == "full_collection"
+        nxos_specs = CISCO_COMMAND_REGISTRY.resolve(platform, mode) if nxos else ()
+        collection_profile = NXOS_BASE.name if nxos else None
         if checkpoint:
             try:
                 collection_profile = resolve_checkpoint_collection_profile(device)
@@ -643,8 +664,25 @@ class DeviceFactsRunService:
             CollectorId.FORTIOS_RAW if fortios else
             CollectorId.CHECKPOINT_RAW if checkpoint else CollectorId.CISCO_RAW
         )
-        if f5:
+        window = None
+        if (f5 or nxos) and mode == "full_collection":
+            site = device.get("site") or {}
+            site_id = site.get("id")
+            anchor = self._active_run_started_at or started_at
+            if type(site_id) is int and self._active_run_id is not None:
+                with self._raw_report_lock:
+                    if site_id not in self._site_windows:
+                        self._site_windows[site_id] = collection_window(self.netbox, device, anchor)
+                    window = self._site_windows[site_id]
+            else:
+                window = collection_window(self.netbox, device, anchor)
+        if nxos:
+            command_specs = nxos_commands(window.get("range"), plan=True)
+        elif f5:
             command_specs = f5_tmsh.PACKS[mode]
+            if window:
+                window = {**window, "severity_filter": "0-4"}
+                command_specs += planned_logs(window)
         elif fortios:
             command_specs = (
                 FORTIOS_FULL_COMMANDS
@@ -687,6 +725,13 @@ class DeviceFactsRunService:
             "ignored_commands": [],
             "started_at": started_at.isoformat(),
         }
+        if window:
+            if nxos:
+                report["nxos_window"] = {**window, "pack_version": NXOS_BASE.version,
+                                         "severity_filter": "0-4"}
+            else:
+                report["f5_window"] = window
+        stage = "inventory"
         try:
             target = device_target(device)
             identity = self._raw_identity(
@@ -721,12 +766,14 @@ class DeviceFactsRunService:
                     telnet_services, profile.telnet_fallback_default_port,
                 ) if telnet_services else None
             )
+            stage = "openbao"
             credentials = self.openbao.get_device_credentials(
                 target.vendor,
                 target.credential_profile,
                 authentication=profile.authentication,
                 purpose="prophylaxis",
             )
+            stage = "collector"
             raw = (backend or self.backend).execute(
                 host=target.host,
                 port=resolved_port,
@@ -741,6 +788,8 @@ class DeviceFactsRunService:
                 telnet_fallback_port=telnet_fallback_port,
                 device_model=target.model,
                 raw_mode=mode,
+                **({("nxos_log_range" if nxos else "f5_log_range"): window["range"]}
+                   if window and window.get("range") else {}),
                 collection_profile=collection_profile,
             )
             if raw.status != "ok" or not isinstance(raw.data, dict):
@@ -770,6 +819,15 @@ class DeviceFactsRunService:
                 interface_discovery_status = raw_discovery_status
 
             command_results = []
+            secret_values = tuple(
+                credentials[key] for key in ("password", "username")
+                if isinstance(credentials, dict) and isinstance(credentials.get(key), str)
+            ) if f5 else ()
+            if nxos and isinstance(credentials, dict):
+                secret_values = tuple(
+                    credentials[k] for k in ("username", "password", "enable_password")
+                    if isinstance(credentials.get(k), str) and credentials[k]
+                )
             candidates_by_command = {
                 (candidate.get("command"), candidate.get("shell")): candidate
                 for candidate in raw_commands
@@ -791,15 +849,32 @@ class DeviceFactsRunService:
                         "command": command,
                         "started_at": utc_now().isoformat(),
                         "finished_at": utc_now().isoformat(),
-                        "message": "not_executed" if f5 else "collector did not return a command result",
+                        "message": "not_executed" if f5 or nxos else "collector did not return a command result",
                         "failed": True,
                     }
+                if nxos and nxos_specs[index].category == "logs" and window.get("error"):
+                    candidate = {"command": command, "failed": True, "message": window["error"]}
+                if f5:
+                    if window and window.get("error") and command.startswith("show sys log "):
+                        candidate = {"command": command, "failed": True, "message": window["error"]}
+                    elif isinstance(candidate.get("stdout"), str):
+                        candidate = {**candidate, "stdout": f5_tmsh.sanitize(candidate["stdout"], secret_values)}
+                # Long NX-OS reports share the 10 MiB ceiling used for large CLI artifacts.
+                limit = self.raw_command_max_bytes
+                if nxos and nxos_specs[index].id in NXOS_BASE.paged_commands:
+                    limit = NXOS_LONG_OUTPUT_BYTES
                 classified = classify_command_record(
                     candidate,
-                    max_output_bytes=self.raw_command_max_bytes,
+                    max_output_bytes=limit,
                     platform=target.platform,
+                    nxos_base=nxos, secrets=secret_values,
                 )
-                if f5:
+                if nxos:
+                    spec = nxos_specs[index]
+                    parsed = classified.model_copy(update={
+                        "command_id": spec.id, "category": spec.category, "parser_engine": "none",
+                    })
+                elif f5:
                     parsed = classified
                 elif checkpoint:
                     parsed = parse_checkpoint_command_output(
@@ -858,7 +933,7 @@ class DeviceFactsRunService:
             ]
             real_failures = counts["permission_denied"] + counts["timeout"] + counts["error"]
             successful = counts["success"] + counts["truncated"]
-            if f5:
+            if f5 or nxos:
                 successful = counts["success"]
                 real_failures = len(command_results) - successful
             finished_at = utc_now()
@@ -869,10 +944,10 @@ class DeviceFactsRunService:
                     "status": "connected",
                 },
                 "collection": {
-                    "status": ("failed" if f5 and not successful else
+                    "status": ("failed" if (f5 or nxos) and not successful else
                                "completed_with_errors" if real_failures else "completed"),
                     "total_commands": len(command_results),
-                    "attempted": len(raw_commands) if f5 else len(command_results),
+                    "attempted": len(raw_commands) if f5 or nxos else len(command_results),
                     "successful": successful,
                     "unsupported": counts["unsupported"],
                     "empty": counts["empty"],
@@ -887,8 +962,17 @@ class DeviceFactsRunService:
                 "interface_discovery_status": interface_discovery_status,
                 "finished_at": finished_at.isoformat(),
             })
+            support = {}
+            if successful and platform in CISCO_LIFECYCLE_PLATFORMS and self.cisco_support is not None:
+                try:
+                    support = self._raw_cisco_support(report, device)
+                except Exception:
+                    # Optional enrichment must not discard a completed CLI collection.
+                    logger.warning("cisco_report_enrichment_failed", extra={"device_id": device_id})
+                    support = {"status": "Unavailable · cisco_report_enrichment_failed"}
+                report["cisco_support"] = support
             self._append_raw_device_report(report)
-            if f5 and not successful:
+            if (f5 or nxos) and not successful:
                 return (self._check_error(
                     device_id, name, management_ip, platform, mode, "failed", "all_commands_failed",
                 ),)
@@ -899,9 +983,16 @@ class DeviceFactsRunService:
             outcome = EvaluationOutcome.WARNING if real_failures else EvaluationOutcome.PASS
             vendor = "F5" if f5 else "FortiOS" if fortios else "Check Point" if checkpoint else "Cisco"
             summary = f"{vendor} raw collection completed"
+            log_counts = [item.severity_counts for item in command_results if item.severity_counts]
+            log_metrics = {
+                f"syslog_{label}": sum(entry[key] for entry in log_counts)
+                for key, label in (("0", "emergency"), ("1", "alert"), ("2", "critical"),
+                                   ("3", "error"), ("4", "warning"), ("unclassified", "unclassified"))
+            } if log_counts else {}
             values = DiagnosticValues(
                 outcome=outcome,
                 reason_code=("command_errors_present" if real_failures else None),
+                context={f"cisco_{key}": value for key, value in support.items()},
                 summary=summary + (" with command-level errors" if real_failures else ""),
                 metrics={
                     "mode": mode,
@@ -912,6 +1003,7 @@ class DeviceFactsRunService:
                     "failed": real_failures,
                     "report_artifact": artifact,
                     "discovered_interfaces": len(discovered_interfaces),
+                    **log_metrics,
                 },
             )
             result = ProphylaxisCheckResult(
@@ -926,6 +1018,15 @@ class DeviceFactsRunService:
                 values=values,
             )
             additional_results: list[ProphylaxisCheckResult] = []
+            if self.inventory_reconciliation_enabled and successful:
+                try:
+                    additional_results.extend(self._reconcile_inventory(
+                        device_id, name, management_ip, platform, raw_identity(report), source=device,
+                    ))
+                except Exception:
+                    additional_results.extend(self._inventory_errors(
+                        device_id, name, management_ip, platform, "failed", "inventory_reconciliation_failed",
+                    ))
             if fortios and mode == "identity":
                 try:
                     status_record = candidates_by_command.get(
@@ -951,16 +1052,6 @@ class DeviceFactsRunService:
                             "vdom": "root",
                         },
                     )
-                    facts = DEVICE_FACTS_COLLECTOR.normalize(
-                        CheckId.DEVICE_FACTS, identity_raw,
-                    )
-                    additional_results.extend(self._reconcile_inventory(
-                        device_id,
-                        name,
-                        management_ip,
-                        platform,
-                        facts,
-                    ))
                     for check in (
                         CheckId.DEVICE_FACTS,
                         CheckId.OS_VERSION,
@@ -981,14 +1072,6 @@ class DeviceFactsRunService:
                     normalized_status, normalized_code = self._classify_exception(
                         exc
                     )
-                    additional_results.extend(self._inventory_errors(
-                        device_id,
-                        name,
-                        management_ip,
-                        platform,
-                        normalized_status,
-                        normalized_code,
-                    ))
                     additional_results.extend(
                         self._check_error(
                             device_id,
@@ -1015,6 +1098,8 @@ class DeviceFactsRunService:
                 and re.fullmatch(r"[a-z0-9_]{1,100}", candidate_code)
                 else "raw_collection_failed"
             )
+            if nxos and reason_code == "connection_failed":
+                reason_code = f"nxos_{stage}_connection_failed"
             report["connection"]["reason_code"] = reason_code
             report["collection"]["reason_code"] = reason_code
             report["finished_at"] = finished_at.isoformat()
@@ -1502,7 +1587,7 @@ class DeviceFactsRunService:
                         name,
                         management_ip,
                         platform,
-                        facts,
+                        facts, source=device,
                     )
                     results.extend(reconciled)
                     inventory_results.update({
@@ -1652,6 +1737,42 @@ class DeviceFactsRunService:
         ):
             return None
         return getattr(result.values, field)
+
+    def _raw_cisco_support(self, report, device):
+        pid = verified_pid(report, device)
+        if not pid:
+            return {"status": "Skipped · chassis identity not verified"}
+        platform = report["device"]["platform"]
+        release = installed_release(report)
+        result = {"pid": pid, "installed": release or "Not collected"}
+
+        def software_eox():
+            response = self.cisco_support.software_eox(release, CISCO_LIFECYCLE_OS_TYPES[platform])
+            if response.guide_url:
+                result["guide"] = response.guide_url
+            return eox_summary(response)
+
+        lookups = {
+            "hardware_eox": lambda: eox_summary(self.cisco_support.hardware_eox_by_pid(pid)),
+            "software_eox": software_eox,
+            "software_suggestion": lambda: suggestion_summary(
+                self._firmware_recommendation_values(pid, release)
+            ),
+        }
+        for key, lookup in lookups.items():
+            if not release and key != "hardware_eox":
+                result[key] = "Skipped · missing release"
+                continue
+            try:
+                result[key] = lookup()
+            except (DependencyError, CiscoSupportAPIError) as exc:
+                result[key] = "Unavailable · " + self._cisco_error_code(exc)
+                if isinstance(exc, DependencyError):
+                    result["status"] = result[key]
+                    break
+            except (TypeError, ValueError, AttributeError):
+                result[key] = "Unavailable · cisco_invalid_response"
+        return result
 
     def _cisco_lifecycle_results(
         self,
@@ -1954,53 +2075,48 @@ class DeviceFactsRunService:
         )
 
     def _reconcile_inventory(
-        self,
-        device_id: int | None,
-        name: str,
-        management_ip: str | None,
-        platform: str | None,
-        facts: DeviceFactsValues,
+        self, device_id: int | None, name: str, management_ip: str | None,
+        platform: str | None, facts: DeviceFactsValues | InventoryIdentity, *, source: dict,
     ) -> tuple[ProphylaxisCheckResult, ...]:
+        identity = (device_id, name, management_ip, platform)
         if device_id is None:
-            return self._inventory_errors(
-                device_id,
-                name,
-                management_ip,
-                platform,
-                "failed",
-                "device_not_found",
-            )
+            return self._inventory_errors(*identity, "failed", "device_not_found")
         try:
             current = self.netbox.get(f"/api/dcim/devices/{device_id}/")
         except DependencyError:
-            return (
-                self._check_error(
-                    device_id,
-                    name,
-                    management_ip,
-                    platform,
-                    SERIAL_INVENTORY_CHECK,
-                    "failed",
-                    "serial_netbox_read_failed",
+            return tuple(self._check_error(
+                *identity, check, "failed", check.replace("_inventory", "_netbox_read_failed"),
+            ) for check in INVENTORY_CHECKS)
+
+        # Compare with the fresh record before deciding whether a write is safe.
+        current_id, _, current_ip, current_platform = self._identity(current)
+        if (current_id != device_id or current_platform != platform
+                or current_ip != management_ip
+                or (current.get("tenant") or {}).get("id") != (source.get("tenant") or {}).get("id")):
+            return self._inventory_errors(*identity, "failed", "netbox_target_changed")
+        if isinstance(facts, InventoryIdentity) and facts.conflicting_names:
+            return self._inventory_errors(*identity, "failed", "conflicting_device_hostnames")
+        comparisons = []
+        expected = self._normalized_inventory_value(current.get("name"))
+        if expected and facts.hostname:
+            match = hostname_matches(facts.hostname, expected)
+            outcome = EvaluationOutcome.PASS if match else EvaluationOutcome.WARNING
+            comparisons.append(ProphylaxisCheckResult(
+                device_id=device_id, device_name=name, management_ip=management_ip, platform=platform,
+                check=HOSTNAME_INVENTORY_CHECK, status="success", evaluation=outcome,
+                values=DiagnosticValues(
+                    outcome=outcome, reason_code=None if match else "hostname_mismatch",
+                    summary="Hostname matches NetBox" if match else "Hostname mismatch",
+                    metrics={"state": "matched" if match else "mismatch",
+                             "netbox_hostname": expected, "collected_hostname": facts.hostname},
                 ),
-                self._check_error(
-                    device_id,
-                    name,
-                    management_ip,
-                    platform,
-                    MODEL_INVENTORY_CHECK,
-                    "failed",
-                    "model_netbox_read_failed",
-                ),
-            )
-        return (
-            self._reconcile_serial(
-                device_id, name, management_ip, platform, facts, current,
-            ),
-            self._reconcile_model(
-                device_id, name, management_ip, platform, facts, current,
-            ),
-        )
+            ))
+        kind = current.get("device_type") or {}
+        if facts.model and isinstance(kind, dict) and (kind.get("model") or kind.get("part_number")):
+            comparisons.append(self._reconcile_model(*identity, facts, current))
+        conflict = any(item.evaluation != EvaluationOutcome.PASS for item in comparisons)
+        serial = self._reconcile_serial(*identity, facts, current, conflict=conflict)
+        return (serial, *comparisons)
 
     def _reconcile_serial(
         self,
@@ -2008,25 +2124,30 @@ class DeviceFactsRunService:
         name: str,
         management_ip: str | None,
         platform: str | None,
-        facts: DeviceFactsValues,
+        facts: DeviceFactsValues | InventoryIdentity,
         current: dict,
+        *, conflict: bool,
     ) -> ProphylaxisCheckResult:
-        collected = self._normalized_inventory_value(facts.serial_number)
-        if collected is None:
-            return self._check_error(
-                device_id,
-                name,
-                management_ip,
-                platform,
-                SERIAL_INVENTORY_CHECK,
-                "incomplete",
-                "serial_not_collected",
+        def unverified(reason, summary):
+            return self._success_result(
+                device_id, name, management_ip, platform, CheckId.SERIAL_INVENTORY,
+                DiagnosticValues(outcome=EvaluationOutcome.UNKNOWN, reason_code=reason, summary=summary),
             )
+
+        collected = valid_serial(facts.serial_number)
+        if collected is None:
+            return unverified("serial_not_collected", "No unambiguous chassis serial collected")
 
         stored = self._normalized_inventory_value(current.get("serial"))
         state = "matched"
 
         if stored is None:
+            if conflict:
+                return unverified("serial_identity_conflict", "Serial write blocked by identity mismatch")
+            if current.get("serial") not in (None, "") or "serial" not in current:
+                return unverified("serial_field_unavailable", "NetBox serial field unavailable")
+            if not self.inventory_reconciliation_enabled:
+                return unverified("serial_write_disabled", "Inventory updates disabled")
             try:
                 updated = self.netbox.patch(
                     f"/api/dcim/devices/{device_id}/",
@@ -2100,7 +2221,7 @@ class DeviceFactsRunService:
         name: str,
         management_ip: str | None,
         platform: str | None,
-        facts: DeviceFactsValues,
+        facts: DeviceFactsValues | InventoryIdentity,
         current: dict,
     ) -> ProphylaxisCheckResult:
         collected = self._normalized_inventory_value(facts.model)
@@ -2117,7 +2238,7 @@ class DeviceFactsRunService:
 
         device_type = current.get("device_type")
         stored = self._normalized_inventory_value(
-            device_type.get("model") if isinstance(device_type, dict) else None
+            (device_type.get("part_number") or device_type.get("model")) if isinstance(device_type, dict) else None
         )
         if stored is None:
             return self._check_error(
@@ -2132,7 +2253,7 @@ class DeviceFactsRunService:
 
         state = (
             "matched"
-            if stored.casefold() == collected.casefold()
+            if model_matches(platform, collected, stored)
             else "mismatch"
         )
         outcome = (

@@ -34,6 +34,8 @@ class CollectorRequest(BaseModel):
     telnet_fallback_port: int | None = Field(default=None, ge=1, le=65535)
     device_model: str | None = Field(default=None, max_length=255)
     collection_profile: str | None = Field(default=None, max_length=100)
+    nxos_log_range: str = Field(default="", max_length=40, pattern=r"^[0-9:/-]*$")
+    f5_log_range: str = Field(default="", max_length=40, pattern=r"^[0-9:/-]*$")
     raw_mode: str | None = Field(default=None, pattern="^(identity|full_collection)$")
 
 
@@ -119,6 +121,8 @@ def collect(body: CollectorRequest) -> dict:
         telnet_fallback_port=body.telnet_fallback_port,
         device_model=body.device_model,
         raw_mode=body.raw_mode,
+        **({"nxos_log_range": body.nxos_log_range} if body.nxos_log_range else {}),
+        **({"f5_log_range": body.f5_log_range} if body.f5_log_range else {}),
         collection_profile=body.collection_profile,
     )
     return result.model_dump(mode="json")

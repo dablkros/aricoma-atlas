@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -126,12 +126,26 @@ class CiscoCommandDefinition(BaseModel):
         return self
 
 
+class CiscoRawPack(BaseModel):
+    """Mandatory ordered full-collection subset referencing existing command IDs."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(pattern=r"^[a-z0-9-]+$")
+    version: str = Field(min_length=1)
+    timeout_policy: Literal["ansible_command_timeout"]
+    mandatory: Literal[True]
+    paged_commands: frozenset[str] = frozenset()
+    verification: CiscoVerification
+    commands: dict[str, str] = Field(min_length=1)
+
+
 class CiscoCommandCatalog(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     schema_version: Literal[1]
     ntc_templates_version: str = Field(pattern=r"^\d+\.\d+\.\d+$")
     platforms: tuple[str, ...] = Field(min_length=1)
+    raw_packs: dict[str, CiscoRawPack] = Field(default_factory=dict)
     commands: tuple[CiscoCommandDefinition, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -158,6 +172,15 @@ class CiscoCommandCatalog(BaseModel):
                         )
                     if variant.enabled:
                         pairs.add(pair)
+        for platform, pack in self.raw_packs.items():
+            available = {
+                definition.id for definition in self.commands if "full_collection" in definition.modes
+                for variant in definition.variants if platform in variant.platforms and variant.enabled
+            }
+            if not pack.paged_commands <= pack.commands.keys():
+                raise ValueError(f"unknown paged command for {platform}")
+            if not pack.commands.keys() <= available or not all(v.strip() for v in pack.commands.values()):
+                raise ValueError(f"invalid raw pack for {platform}")
         return self
 
 
@@ -178,7 +201,22 @@ class CiscoCommandRegistry:
         self.catalog = catalog
         self.platforms = frozenset(catalog.platforms)
 
-    def resolve(
+    def resolve(self, platform: str, mode: str) -> tuple[ResolvedCiscoCommand, ...]:
+        available = self._variants(platform, mode)
+        pack = self.catalog.raw_packs.get(platform) if mode == "full_collection" else None
+        if not pack:
+            return available
+        by_id = {item.id: item for item in available}
+        paged = pack.verification.model_copy(update={
+            "evidence": (*pack.verification.evidence, "operator_observed_pager"),
+        })
+        return tuple(
+            replace(by_id[key], priority=order, parser=CiscoParserSpec(engine="none"),
+                    verification=paged if key in pack.paged_commands else pack.verification)
+            for order, key in enumerate(pack.commands, 1)
+        )
+
+    def _variants(
         self, platform: str, mode: str,
     ) -> tuple[ResolvedCiscoCommand, ...]:
         if platform not in self.platforms:
@@ -206,7 +244,8 @@ class CiscoCommandRegistry:
         self, platform: str, command: str,
     ) -> ResolvedCiscoCommand | None:
         for mode in ("identity", "full_collection"):
-            for candidate in self.resolve(platform, mode):
+            # Legacy parser lookup must not expand the active execution pack.
+            for candidate in self._variants(platform, mode):
                 if candidate.command == command:
                     return candidate
         return None

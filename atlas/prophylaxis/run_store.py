@@ -6,10 +6,15 @@ from pathlib import Path
 import re
 import shutil
 import threading
+import tempfile
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from atlas.prophylaxis.nxos_logs import nxos_manifest
+from atlas.prophylaxis.raw_export import export_device
 from atlas.prophylaxis.f5_raw import f5_export
+from atlas.prophylaxis.f5_logs import build_manifest, planned_logs
+from automation.library.atlas_f5_tmsh import LOG_LIMIT, LOG_TYPES, PLATFORM
 from atlas.prophylaxis.formatting import format_uptime_seconds
 from atlas.prophylaxis.models import (
     CheckId,
@@ -21,6 +26,7 @@ from atlas.prophylaxis.models import (
 from atlas.prophylaxis.run_models import ProphylaxisRawReport, ProphylaxisRun
 from atlas.prophylaxis.cisco_raw import (
     RAW_SCHEMA_VERSION,
+    NXOS_BASE,
     safe_slug,
     site_artifact_name,
 )
@@ -37,7 +43,7 @@ class RunNotFoundError(RuntimeError):
 class FileRunStore:
     ARTIFACT_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,126}\.svg")
     REPORT_ARTIFACT_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,239}Z?\.json")
-    MAX_REPORT_BYTES = 64 * 1024 * 1024
+    MAX_REPORT_BYTES = 256 * 1024 * 1024
 
     def __init__(self, root: Path, *, max_runs: int = 100) -> None:
         self.root = Path(root)
@@ -56,7 +62,7 @@ class FileRunStore:
         return self.root / str(run_id)
 
     @staticmethod
-    def _atomic_write(path: Path, content: str) -> None:
+    def _atomic_write(path: Path, content) -> None:
         temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
         descriptor = None
         try:
@@ -67,7 +73,11 @@ class FileRunStore:
             )
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 descriptor = None
-                handle.write(content)
+                if isinstance(content, str):
+                    handle.write(content)
+                else:
+                    handle.writelines(content)
+                    handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
             temporary.replace(path)
@@ -160,6 +170,20 @@ class FileRunStore:
             os.chmod(charts, 0o700)
             self._atomic_write(charts / name, content)
 
+    def stage_weekly_report(self, run_id, report):
+        """Keep large results off the coordinator heap until their site is written."""
+        directory = self._directory(run_id)
+        if directory.is_symlink() or not directory.is_dir():
+            raise RunStoreError()
+        stream = tempfile.TemporaryFile(mode="w+", encoding="utf-8", dir=directory)
+        try:
+            json.dump(report, stream, ensure_ascii=False)
+            stream.seek(0)
+            return {"device": report["device"], "_weekly_stream": stream}
+        except Exception:
+            stream.close()
+            raise
+
     def write_site_reports(
         self,
         run_id: UUID,
@@ -194,6 +218,7 @@ class FileRunStore:
                 raise RunStoreError()
             sites.mkdir(mode=0o700, exist_ok=True)
             os.chmod(sites, 0o700)
+            manifests = []
             for (tenant_slug, site_slug, tenant_name, site_name), devices in sorted(grouped.items()):
                 name = site_artifact_name(tenant_slug, site_slug, started_at)
                 contains_non_cisco = any(
@@ -226,27 +251,119 @@ class FileRunStore:
                         ),
                     ),
                 }
-                self._atomic_write(
-                    sites / name,
-                    json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
-                )
-                export = f5_export(payload)
-                if export:
-                    raw_dir = directory / "raw_cli"
-                    if raw_dir.is_symlink():
-                        raise RunStoreError()
-                    raw_dir.mkdir(mode=0o700, exist_ok=True)
-                    self._atomic_write(
-                        raw_dir / name,
-                        json.dumps(export, indent=2, ensure_ascii=False) + "\n",
-                    )
-                artifacts.append(ProphylaxisRawReport(
-                    tenant=tenant_slug,
-                    site=site_slug,
-                    artifact=name,
-                    device_count=len(devices),
-                ))
+                # Split oversized sites at device boundaries before publishing.
+                for part, batch in enumerate(self._site_batches(payload), 1):
+                    filename = name if part == 1 else f"{name[:-6]}-part-{part}Z.json"
+                    self._write_report(sites / filename, batch)
+                    export = f5_export(batch)
+                    if export:
+                        raw_dir = directory / "raw_cli"
+                        self._private_folder(raw_dir)
+                        self._write_report(raw_dir / filename, export)
+                        members = (r for r in batch["devices"] if r["device"]["platform"] == PLATFORM)
+                        for report, device in zip(members, export["devices"], strict=True):
+                            if report.get("f5_window"):
+                                manifests.append(self._write_logs(directory, filename, report, device))
+                    for report in batch["devices"]:
+                        if report.get("nxos_window"):
+                            manifest = nxos_manifest(report, export_device(report))
+                            manifests.append(self._write_log_files(
+                                directory, filename, report, manifest, (manifest["files"][0]["command"],)
+                            ))
+                    artifacts.append(ProphylaxisRawReport(
+                        tenant=tenant_slug, site=site_slug, artifact=filename,
+                        device_count=len(batch["devices"]),
+                    ))
+            if manifests:
+                self._atomic_write(directory / "logs" / "manifest.json", json.dumps(
+                    {"run_id": str(run_id), "devices": manifests}, ensure_ascii=False, indent=2) + "\n")
         return tuple(artifacts)
+
+    @staticmethod
+    def _private_folder(path):
+        if path.is_symlink():
+            raise RunStoreError()
+        path.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(path, 0o700)
+
+    def _site_batches(self, payload):
+        # Count actual escaped bytes including per-line indentation at site depth.
+        encoder = json.JSONEncoder(indent=2, ensure_ascii=False)
+        base = len(encoder.encode({**payload, "devices": []}).encode("utf-8")) + 4
+        size = base
+        batch = []
+        for record in payload["devices"]:
+            stream = record.get("_weekly_stream")
+            if stream is not None:
+                with stream:
+                    record = json.load(stream)
+            cost = 6 + sum(len(chunk.encode("utf-8")) + 4 * chunk.count("\n")
+                           for chunk in encoder.iterencode(record))
+            if cost + base > self.MAX_REPORT_BYTES:
+                raise RunStoreError()
+            if batch and size + cost > self.MAX_REPORT_BYTES:
+                yield {**payload, "devices": batch}
+                batch = []
+                size = base
+            batch.append(record)
+            size += cost
+        if batch:
+            yield {**payload, "devices": batch}
+
+    def _write_report(self, path, payload):
+        self._atomic_write(path, json.JSONEncoder(indent=2, ensure_ascii=False).iterencode(payload))
+
+    def _write_logs(self, directory, artifact, report, device):
+        manifest = build_manifest(report, device)
+        commands = planned_logs(report["f5_window"])
+        return self._write_log_files(directory, artifact, report, manifest, commands)
+
+    def _write_log_files(self, directory, artifact, report, manifest, commands):
+        folder = directory / "logs"
+        self._private_folder(folder)
+        member = folder / str(manifest["device_id"])
+        self._private_folder(member)
+        manifest["artifact"] = artifact
+        for command, item in zip(commands, manifest["files"], strict=True):
+            if item["filename"]:
+                self._atomic_write(member / item["filename"], report["outputs"][command]["stdout"])
+        self._atomic_write(member / "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+        return manifest
+
+    def log_files(self, run_id, artifact, device_id):
+        # Match the protected site artifact to the per-device manifest. Never
+        # accept caller-supplied filesystem paths or serve the run-wide index.
+        self.site_report_path(run_id, artifact)
+        if type(device_id) is not int or device_id < 1:
+            raise RunNotFoundError()
+        directory = self._directory(run_id)
+        logs = directory / "logs"
+        member = logs / str(device_id)
+        manifest = member / "manifest.json"
+        if any(path.is_symlink() for path in (directory, logs, member, manifest)):
+            raise RunNotFoundError()
+        try:
+            if not manifest.is_file() or manifest.stat().st_size > 65536:
+                raise RunNotFoundError()
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            if (data["run_id"] != str(run_id) or data["device_id"] != device_id
+                    or data["artifact"] != artifact):
+                raise RunNotFoundError()
+            files = {"manifest.json": manifest}
+            kinds = ("logging",) if data.get("command_pack") == NXOS_BASE.name else LOG_TYPES
+            for item, kind in zip(data["files"], kinds, strict=True):
+                name = item["filename"]
+                if item["log_type"] != kind or name not in (None, f"{kind}.log"):
+                    raise RunNotFoundError()
+                if name:
+                    path = member / name
+                    if (path.is_symlink() or not path.is_file()
+                            or path.stat().st_size != item["size_bytes"] or item["size_bytes"] > LOG_LIMIT):
+                        raise RunNotFoundError()
+                    files[name] = path
+            return files
+        except (OSError, ValueError, TypeError, KeyError):
+            raise RunStoreError() from None
 
     def chart_path(self, run_id: UUID, name: str) -> Path:
         if not self.ARTIFACT_NAME.fullmatch(name):
@@ -451,6 +568,10 @@ class FileRunStore:
                 if value is not None
             )
         if result.values is not None:
+            if result.check == "hostname_inventory":
+                metrics = result.values.metrics
+                return (f"state={metrics['state']}, netbox_hostname={metrics['netbox_hostname']}, "
+                        f"collected_hostname={metrics['collected_hostname']}")
             if isinstance(result.values, FirmwareRecommendationValues):
                 suggested = ",".join(result.values.suggested_releases) or "none"
                 return (
@@ -488,6 +609,10 @@ class FileRunStore:
             for field, value in values.items():
                 if value is None or field == "outcome":
                     continue
+                if field == "context" and result.check in {"identity", "full_collection"}:
+                    value = {key: item for key, item in value.items() if not key.startswith("cisco_")}
+                    if not value:
+                        continue
                 if field == "sensors" and value:
                     for sensor in value:
                         sensor_outcome = sensor["outcome"]
@@ -575,6 +700,7 @@ class FileRunStore:
             CheckId.OS_VERSION.value,
             CheckId.SERIAL_INVENTORY.value,
             CheckId.MODEL_INVENTORY.value,
+            "hostname_inventory",
         }
         section_names = (
             "Vyžaduje zásah",
@@ -624,6 +750,20 @@ class FileRunStore:
             for section in section_names:
                 entries = sections[section] or ("  - bez záznamu",)
                 lines.extend((f"  {section}:", *entries))
+
+            for result in results:
+                if result.check not in {"identity", "full_collection"}:
+                    continue
+                context = getattr(result.values, "context", {})
+                if any(key.startswith("cisco_") for key in context):
+                    lines.append("  Cisco Support:")
+                    for key, label in (
+                        ("status", "Status"), ("pid", "Chassis PID"), ("installed", "Installed"),
+                        ("hardware_eox", "Hardware EoX"), ("software_eox", "Software EoX"),
+                        ("guide", "Lifecycle guide"), ("software_suggestion", "Software Suggestion"),
+                    ):
+                        if value := context.get("cisco_" + key):
+                            lines.append(f"    {label}: {value}")
 
             device_charts = charts_by_device.get((device_id, device_name), ())
             if device_charts:

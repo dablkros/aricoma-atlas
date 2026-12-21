@@ -761,6 +761,8 @@ h2 {
 .report-explorer-summary { margin: 1rem 0; }
 .report-explorer-metrics,
 .report-device-overview { max-width: none; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.report-device-overview .report-support-row { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.report-device-overview .report-support-row dd { font-size: 0.94rem; font-weight: 600; }
 .report-category-nav { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 1rem 0; }
 .report-category-nav .button { min-height: 34px; padding: 0.4rem 0.7rem; }
 .report-command-filter { display: grid; gap: 0.3rem; margin: 0.8rem 0; }
