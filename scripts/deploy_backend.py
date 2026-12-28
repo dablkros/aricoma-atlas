@@ -577,6 +577,31 @@ def verify_admin_backend_access(root=ROOT, client=None):
                 ) from exc
 
 
+def afi_settings(root):
+    """The optional runtime file contains an address and flags, never tokens."""
+    path = root / ".runtime/afi.yaml"
+    if path.is_symlink():
+        raise ValueError("Invalid AFI configuration path")
+    if not path.exists():
+        return {}
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if (not isinstance(config, dict) or set(config) - {"ip", "enabled", "discovery_enabled"}
+            or any(type(config.get(k, False)) is not bool for k in ("enabled", "discovery_enabled"))):
+        raise ValueError("Invalid AFI configuration")
+    if not config.get("enabled", True):
+        return {}
+    address = config.get("ip")
+    if not isinstance(address, str) or not re.fullmatch(r"[a-zA-Z0-9.-]+", address):
+        raise ValueError("Expected AFI IPv4 address or DNS name")
+    if re.fullmatch(r"[0-9.]+", address):
+        ipaddress.IPv4Address(address)
+    return {
+        "ATLAS_AFI_ENABLED": "true",
+        "ATLAS_AFI_BASE_URL": "https://" + address,
+        "ATLAS_AFI_DISCOVERY_ENABLED": str(config.get("discovery_enabled", False)).lower(),
+    }
+
+
 def prepare_runtime(
     config, root=ROOT, ui_urls=None, selection=None, *, ppp_device_available=None,
     tun_device_available=None,
@@ -844,6 +869,14 @@ def prepare_runtime(
         "ATLAS_SSH_STRICT_HOST_KEYS": str(backend["ssh_strict_host_keys"]).lower(),
         "ATLAS_FORTIOS_VALIDATE_CERTS": str(backend["fortios_validate_certs"]).lower(),
     }
+    afi = afi_settings(root)
+    environment.update(afi)
+    ca = root / ".runtime/afi-ca.pem"
+    if afi and ca.is_symlink():
+        raise ValueError("Invalid AFI CA file")
+    if afi and ca.is_file():
+        volumes.append(f"{ca}:/run/secrets/afi-ca.pem:ro")
+        environment["ATLAS_AFI_CA_FILE"] = "/run/secrets/afi-ca.pem"
     if selection.enabled("oxidized"):
         environment.update({
             "ATLAS_OXIDIZED_URL": "http://atlas-oxidized:8888",

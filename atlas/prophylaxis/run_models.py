@@ -244,6 +244,7 @@ class ProphylaxisRun(BaseModel):
     summary: RunSummary = Field(default_factory=RunSummary)
     results: tuple[ProphylaxisCheckResult, ...] = ()
     charts: tuple[ProphylaxisChart, ...] = ()
+    afi: dict | None = None
     raw_reports: tuple[ProphylaxisRawReport, ...] = ()
     report_path: str
     error: str | None = Field(default=None, max_length=128)

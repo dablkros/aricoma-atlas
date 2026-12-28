@@ -13,6 +13,7 @@ from atlas.prophylaxis.run_store import FileRunStore
 from atlas.prophylaxis.service import ProphylaxisService
 from atlas.prophylaxis.store import SQLiteResultStore
 from atlas.services.netbox import NetBoxService
+from atlas.services.afi import AfiService
 from atlas.services.cisco_support import CiscoSupportService
 from atlas.services.credential_onboarding import CredentialOnboardingService
 from atlas.services.openbao import OpenBaoService
@@ -44,6 +45,7 @@ class DependencyServices:
     zabbix_monitoring: ZabbixMonitoringService
     vpn: VPNRegistryService
     monitoring: MonitoringService = None
+    afi: AfiService = None
     cisco_support: CiscoSupportService = None
     credentials: CredentialOnboardingService = None
     vpn_import: VPNProfileImportService = None
@@ -114,6 +116,7 @@ def build_dependency_services(settings: Settings) -> DependencyServices:
     )
     inventory_store = FileInventoryStore(settings.oxidized_inventory_file)
     zabbix_monitoring = ZabbixMonitoringService(zabbix)
+    afi = AfiService(settings, openbao)
     cisco_support = CiscoSupportService(
         openbao,
         CiscoSupportClient(
@@ -144,6 +147,7 @@ def build_dependency_services(settings: Settings) -> DependencyServices:
             settings.ansible_job_timeout + 30,
         )
     return DependencyServices(
+        afi=afi,
         monitoring=monitoring,
         cisco_support=cisco_support,
         credentials=CredentialOnboardingService(
@@ -198,6 +202,7 @@ def build_dependency_services(settings: Settings) -> DependencyServices:
             inventory_reconciliation_enabled=True,
             zabbix_monitoring=(zabbix_monitoring if settings.zabbix_enabled else None),
             oxidized=(oxidized if settings.oxidized_enabled else None),
+            afi=afi if afi.enabled else None,
             cisco_support=cisco_support,
             vpn_registry=vpn_registry,
             vpn_session=vpn_session,

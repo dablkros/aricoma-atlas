@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     use a repository-root ``.env`` file, which is excluded from Git.
     """
 
+    afi_enabled: bool = False
+    afi_discovery_enabled: bool = False
+    afi_base_url: str = ""
+    afi_ca_file: Path | None = None
     monitoring_config_file: Path = Path(".runtime/monitoring/config.yaml")
     monitoring_jobs_directory: Path = Path(".runtime/monitoring/jobs")
     monitoring_identity_file: Path = Path(".runtime/openbao-monitoring.json")

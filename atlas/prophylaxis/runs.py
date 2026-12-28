@@ -8,6 +8,8 @@ import threading
 
 from atlas.device_credentials import DeviceValidationError
 from atlas.integrations.cisco_support import CiscoEoxRecord, CiscoSupportAPIError
+from atlas.prophylaxis.afi import AfiError
+from atlas.prophylaxis.afi_evidence import PLATFORMS, project_raw, project_standard
 from atlas.prophylaxis.collectors import (
     CollectionPlan,
     CollectorRegistry,
@@ -146,6 +148,7 @@ class DeviceFactsRunService:
         inventory_reconciliation_enabled: bool = False,
         zabbix_monitoring=None,
         oxidized=None,
+        afi=None,
         cisco_support=None,
         chart_renderer=render_metric_svg,
         vpn_registry=None,
@@ -163,6 +166,8 @@ class DeviceFactsRunService:
         self.inventory_reconciliation_enabled = inventory_reconciliation_enabled
         self.zabbix_monitoring = zabbix_monitoring
         self.oxidized = oxidized
+        self.afi = afi
+        self._afi_samples = {}
         self.cisco_support = cisco_support
         self.chart_renderer = chart_renderer
         self.vpn_registry = vpn_registry
@@ -224,6 +229,7 @@ class DeviceFactsRunService:
         self.store.save(running)
         with self._raw_report_lock:
             self._raw_device_reports = []
+            self._afi_samples = {}
             self._active_run_id = run_id
             self._active_run_started_at = running.started_at
         try:
@@ -280,7 +286,19 @@ class DeviceFactsRunService:
                     "raw_reports": raw_reports,
                 }
             )
+            enrich = self.afi is not None and status in {"PARTIAL", "COMPLETED"} and any(
+                row.platform in PLATFORMS for row in results)
+            if enrich:
+                completed = completed.model_copy(update={"afi": {"status": "PENDING"}})
             self.store.save(completed)
+            if enrich:
+                try:
+                    self.afi.submit(completed, self._afi_samples.copy(), self.store)
+                except Exception:
+                    try:
+                        self.store.save_afi(run_id, {"status": "UNAVAILABLE", "reason": "QUEUE_ERROR"})
+                    except Exception:
+                        logger.warning("afi_queue_unavailable")
             logger.info(
                 "prophylaxis_run_completed",
                 extra={
@@ -308,11 +326,25 @@ class DeviceFactsRunService:
             with self._raw_report_lock:
                 self._active_run_id = None
                 self._active_run_started_at = None
+                self._afi_samples = {}
                 self._site_windows.clear()
                 for report in self._raw_device_reports:
                     if "_weekly_stream" in report:
                         report["_weekly_stream"].close()
                 self._raw_device_reports = []
+
+    def _afi_sample(self, device_id, platform, project, *args):
+        if self.afi is None or platform not in PLATFORMS or not device_id:
+            return
+        try:
+            sample = project(*args)
+        except AfiError as exc:
+            sample = str(exc)
+        except Exception:
+            sample = "INCOMPLETE_IDENTITY"
+        with self._raw_report_lock:
+            key = str(device_id)
+            self._afi_samples[key] = "AMBIGUOUS_IDENTITY" if key in self._afi_samples else sample
 
     def _device_failure_results(
         self, device: dict, code: str,
@@ -1027,6 +1059,7 @@ class DeviceFactsRunService:
                     additional_results.extend(self._inventory_errors(
                         device_id, name, management_ip, platform, "failed", "inventory_reconciliation_failed",
                     ))
+            self._afi_sample(device_id, platform, project_raw, report, device, additional_results)
             if fortios and mode == "identity":
                 try:
                     status_record = candidates_by_command.get(
@@ -1590,6 +1623,7 @@ class DeviceFactsRunService:
                         facts, source=device,
                     )
                     results.extend(reconciled)
+                    self._afi_sample(device_id, platform, project_standard, platform, facts, raw, reconciled)
                     inventory_results.update({
                         result.check: result for result in reconciled
                     })

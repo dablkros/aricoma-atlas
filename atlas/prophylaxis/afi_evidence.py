@@ -1,0 +1,83 @@
+"""Conservative projection of existing Atlas identity evidence, without I/O."""
+
+from datetime import datetime
+import re
+
+from atlas.prophylaxis.afi import AfiError, Firmware
+from atlas.prophylaxis.cisco_report import verified_pid
+from atlas.prophylaxis.inventory import cisco_chassis, hostname_matches, raw_identity
+from atlas.prophylaxis.models import EvaluationOutcome
+from atlas.prophylaxis.overview import overview
+from atlas.prophylaxis.run_models import utc_now
+
+
+PLATFORMS = {"cisco-ios-xe": "IOS-XE", "cisco-nxos": "NX-OS", "f5-big-ip-tmos": "BIG-IP"}
+
+
+def require(ok, code="IDENTITY_UNVERIFIED"):
+    if not ok:
+        raise AfiError(code)
+
+
+def cisco(platform, pid, version, text):
+    require(pid and version)
+    if platform == "NX-OS":
+        require(not re.search(r"(?i)\baci\b|aci-n9000", text), "PLATFORM_UNVERIFIED")
+        pattern = r"^[ \t]*NXOS:[ \t]*version[ \t]+([^\s,]+)"
+        if re.search(r"(?i)\bNX-OS\b", text):
+            pattern = pattern.replace("NXOS:", "(?:NXOS|system):")
+    else:
+        pattern = r"^Cisco IOS[ -]XE Software[^\n]*?\bVersion[ \t]+([^\s,]+)"
+        require(len(re.findall(r"(?m)^[ *]*\d+[ \t]+\d+[ \t]+C\d+\S*[ \t]+\d+\.", text)) <= 1,
+                "STACK_AMBIGUOUS")
+    releases = re.findall(pattern, text, re.I | re.M)
+    require(releases == [version], "VERSION_OR_PLATFORM_UNVERIFIED")
+    return Firmware("Cisco", pid.upper(), platform, version)
+
+
+def project_raw(report, device, checks):
+    info = report["device"]
+    platform = PLATFORMS[info["platform"]]
+    require(info["netbox_id"] == device["id"] and info.get("device_type")
+            and info["device_type"] == device["device_type"].get("model"))
+    require(report["connection"]["status"] == "connected")
+    require(all(row.evaluation == EvaluationOutcome.PASS for row in checks))
+    command = "show sys version" if platform == "BIG-IP" else "show version"
+    output = report["outputs"].get(command, {})
+    require(output.get("status") == "success" and not output.get("truncated"), "VERSION_INCOMPLETE")
+    facts, _ = overview(report)
+    identity = raw_identity(report)
+    require(identity.serial_number and identity.model and not identity.conflicting_names)
+    require(facts.get("os_version"), "VERSION_INCOMPLETE")
+    if identity.hostname:
+        require(hostname_matches(identity.hostname, info["hostname"]))
+    version = facts.get("os_version")
+    text = output["stdout"]
+    if platform == "BIG-IP":
+        # Chassis evidence AND an existing NetBox serial binding are needed.
+        # Neither an inferred host nor a newly populated tenant serial is sufficient.
+        require(identity.serial_number.casefold() == (device.get("serial") or "").strip().casefold(),
+                "F5_PAIRING_UNVERIFIED")
+        product = re.findall(r"(?im)^[ \t]*Product[ \t]+(\S+)", text)
+        require(not product or product == ["BIG-IP"], "PLATFORM_UNVERIFIED")
+        model = info["device_type"].upper().removeprefix("F5 ")
+        require(identity.model.upper().removeprefix("F5 ") == model, "F5_PAIRING_UNVERIFIED")
+        require(re.findall(r"(?im)^[ \t]*Version[ \t]+(\S+)", text) == [version], "VERSION_INCOMPLETE")
+        key = Firmware("F5", "F5 " + model, platform, version)
+    else:
+        key = cisco(platform, verified_pid(report, device), version, text)
+    measured = datetime.fromisoformat(output["finished_at"].replace("Z", "+00:00"))
+    require(measured.utcoffset() is not None, "INVALID_TIME")
+    return key, measured
+
+
+def project_standard(platform, facts, raw, checks):
+    require(raw.status == "ok" and not raw.context.get("truncated"))
+    require(all(row.evaluation == EvaluationOutcome.PASS for row in checks))
+    values = {row.check: row.values for row in checks}
+    model = values.get("model_inventory")
+    serial = values.get("serial_inventory")
+    require(model and model.state == "matched" and serial and serial.state in {"matched", "populated"})
+    pid, sn = cisco_chassis(raw.data.get("show_inventory", ""))
+    require(pid and pid == facts.model and sn and sn == facts.serial_number)
+    return cisco(PLATFORMS[platform], pid, facts.os_version, raw.data["show_version"]), utc_now()

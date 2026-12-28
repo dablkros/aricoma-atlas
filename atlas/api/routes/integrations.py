@@ -29,4 +29,10 @@ def test_cisco_support(request: Request) -> CiscoSupportTestResponse:
     )
 
 
+@router.post("/afi/test", dependencies=[Depends(integration_authorized)])
+def test_afi(request: Request) -> dict:
+    """Check AFI health, exact version and enabled API client scopes without writing."""
+    return request.app.state.dependencies.afi.test_access()
+
+
 __all__ = ["router"]

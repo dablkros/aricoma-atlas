@@ -897,6 +897,7 @@ zoznam kvôli kompatibilite so staršími odpoveďami a testovacími fixtures.
 | `atlasctl zabbix sync` | `POST /api/zabbix/sync` | CLI, API aj potvrdený Monitoring Provisioning používajú spoločný `ZabbixSyncService`. |
 | `atlasctl zabbix status` | `GET /api/zabbix/status` | Overí Zabbix verziu, autentifikáciu a prístup k hostom. |
 | `atlasctl integrations cisco test` | `POST /api/integrations/cisco/test` | Chránená diagnostika beží v backend kontajneri a nevypisuje secret ani access token. |
+| `atlasctl integrations afi set` a `clear` | `POST /api/integrations/afi/test` | [AFI 0.6.0](docs/afi-lab.md) používa samostatné tokeny v OpenBao. GUI iba testuje spojenie a zobrazuje výsledky. |
 | prioritný Oxidized node | `POST /api/oxidized/devices/{name}/backup` | Požiadavka node iba zaradí; výsledok backupu spravuje Oxidized. |
 
 `atlasctl deploy` a `atlasctl openbao` nemajú UI ani API ekvivalent.
@@ -1588,6 +1589,7 @@ atlas/
 Význam:
 
 - `atlas/devices/credentials/*` – spoločná hierarchia účelovo oddelených credentials pre spravované zariadenia,
+- `atlas/integrations/afi/read` a `atlas/integrations/afi/discovery` – oddelené AFI API tokeny viazané na server,
 - `atlas/integrations/cisco/support-api` – globálny Cisco Support API Client ID a Client Secret,
 - `atlas/netbox/*` – interné NetBox secrets,
 - `atlas/zabbix/api` – token obmedzeného Atlas API používateľa,
@@ -1622,7 +1624,8 @@ Oddelená operator identita pre autentifikovaný `generate-root` workflow. Nepou
 
 Runtime machine identita Atlas aplikácie. Samostatná policy `atlas-backend`
 povoľuje iba `read` pre presné token paths `atlas/data/netbox/api`,
-`atlas/data/zabbix/api`, `atlas/data/integrations/cisco/support-api` a device
+`atlas/data/zabbix/api`, `atlas/data/integrations/cisco/support-api`,
+`atlas/data/integrations/afi/read`, `atlas/data/integrations/afi/discovery` a device
 credentials pod `atlas/data/devices/credentials/*`. Neposkytuje `list`, zápis,
 mazanie, root operácie ani prístup k admin, PostgreSQL, Redis alebo deployer
 secretom.

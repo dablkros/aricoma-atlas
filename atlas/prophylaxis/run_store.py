@@ -48,7 +48,7 @@ class FileRunStore:
     def __init__(self, root: Path, *, max_runs: int = 100) -> None:
         self.root = Path(root)
         self.max_runs = max_runs
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def _prepare_root(self) -> None:
         if self.root.is_symlink():
@@ -154,6 +154,16 @@ class FileRunStore:
                 ) + "\n",
             )
             self._atomic_write(directory / "report.txt", self._report(run))
+
+    def save_afi(self, run_id, snapshot):
+        """Refresh derived reports only for an existing run, under the retention lock."""
+        with self._lock:
+            run = self.get(run_id)
+            path = self._directory(run_id) / "result.json"
+            original = path.stat()
+            self.save(run.model_copy(update={"afi": snapshot}))
+            # Follow-up reads must not reorder history or extend retention.
+            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
 
     def write_chart(self, run_id: UUID, name: str, content: str) -> None:
         if not self.ARTIFACT_NAME.fullmatch(name):
@@ -460,15 +470,15 @@ class FileRunStore:
         def compact(value):
             if isinstance(value, dict):
                 return {
-                    key: compact(item)
+                    key: clean
                     for key, item in value.items()
-                    if item is not None and compact(item) not in ({}, [])
+                    if item is not None and (clean := compact(item)) not in ({}, [])
                 }
             if isinstance(value, (list, tuple)):
                 return [
-                    compact(item)
+                    clean
                     for item in value
-                    if item is not None and compact(item) not in ({}, [])
+                    if item is not None and (clean := compact(item)) not in ({}, [])
                 ]
             return value
 
@@ -526,12 +536,14 @@ class FileRunStore:
                     "platform": device.platform,
                 },
                 "summary": device.summary.model_dump(mode="json"),
+                "afi": (run.afi or {}).get("devices", {}).get(str(device.device_id)),
                 "checks": checks,
             }))
         return compact({
             "schema_version": 1,
             "document_type": "atlas_prophylaxis_report_data",
             "run": {
+                "afi": {k: v for k, v in (run.afi or {}).items() if k != "devices"},
                 "id": str(run.run_id),
                 "operation": run.operation,
                 "tenant_id": run.tenant_id,
@@ -670,6 +682,8 @@ class FileRunStore:
             f"Skipped: {run.summary.skipped}",
             f"Total: {run.summary.total}",
         ]
+        if run.afi:
+            lines.append(f"AFI: {run.afi['status']} {run.afi.get('reason', '')}".rstrip())
         if run.error:
             lines.extend(("", f"Run error: {run.error}"))
         if run.raw_reports:
@@ -764,6 +778,11 @@ class FileRunStore:
                     ):
                         if value := context.get("cisco_" + key):
                             lines.append(f"    {label}: {value}")
+
+            afi = (run.afi or {}).get("devices", {}).get(str(device_id))
+            if afi:
+                lines.append("  Aricoma Firmware Intelligence (AFI):")
+                lines.extend(f"    {label}: {value}" for label, value in afi["display"].items())
 
             device_charts = charts_by_device.get((device_id, device_name), ())
             if device_charts:

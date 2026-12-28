@@ -14,6 +14,14 @@ path "atlas/data/integrations/cisco/support-api" {
   capabilities = ["read"]
 }
 
+path "atlas/data/integrations/afi/read" {
+  capabilities = ["read"]
+}
+
+path "atlas/data/integrations/afi/discovery" {
+  capabilities = ["read"]
+}
+
 # P1 validates only KV metadata. Secret data is reserved for a future worker.
 path "atlas/metadata/vpn/connections/*" {
   capabilities = ["read"]

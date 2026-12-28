@@ -114,6 +114,7 @@ const elements = {
   operatorToken: document.querySelector("#operator-token"),
   operatorStatus: document.querySelector("#operator-status"),
   operatorResult: document.querySelector("#operator-result"),
+  afiTest: document.querySelector("#afi-test"),
   ciscoTest: document.querySelector("#cisco-test"),
   zabbixSync: document.querySelector("#zabbix-sync"),
   inventoryImportOpen: document.querySelector("#inventory-import-open"),
@@ -450,6 +451,25 @@ async function toggleAdminSession() {
   renderAdminSession();
   toast("Administrator session ended.", "info");
   if (location.protocol === "https:") location.reload();
+}
+
+async function testAfiConnection() {
+  if (!requireOperatorToken()) return;
+  elements.afiTest.disabled = true;
+  try {
+    const result = await apiRequest("/api/integrations/afi/test", {
+      method: "POST", headers: operatorHeaders(),
+    });
+    elements.operatorResult.textContent = result.enabled
+      ? [`AFI ${result.version || ""}`, result.origin, `Health ${result.health}`,
+         `Read ${result.read}`, `Discovery ${result.discovery_enabled ? result.discovery : "off"}`]
+          .filter(Boolean).join(" · ")
+      : "AFI is disabled.";
+  } catch (error) {
+    elements.operatorResult.textContent = error.safeMessage || "AFI connection test failed.";
+  } finally {
+    elements.afiTest.disabled = false;
+  }
 }
 
 async function testCiscoIntegration() {
@@ -2346,6 +2366,26 @@ function runScope(run) {
   return run.tenant_id ? `${run.tenant_name || "Tenant"} (#${run.tenant_id})` : "All tenants";
 }
 
+function afiSection(afi, id) {
+  const section = document.createElement("details");
+  const heading = document.createElement("summary");
+  heading.textContent = "Aricoma Firmware Intelligence (AFI)";
+  const fields = document.createElement("dl");
+  fields.className = "result-summary report-device-overview";
+  const values = afi.devices?.[id]?.display || {};
+  for (const [label, value] of Object.entries({Status: afi.reason || afi.status, ...values})) {
+    const field = document.createElement("div");
+    const title = document.createElement("dt");
+    const detail = document.createElement("dd");
+    title.textContent = label;
+    detail.textContent = value;
+    field.append(title, detail);
+    fields.append(field);
+  }
+  section.append(heading, fields);
+  return section;
+}
+
 function renderProphylaxisRun(run = state.prophylaxisRun) {
   const status = run?.status || "IDLE";
   const visualStatus = status === "COMPLETED"
@@ -2365,6 +2405,7 @@ function renderProphylaxisRun(run = state.prophylaxisRun) {
   elements.prophylaxisReport.textContent = run
     ? `${runScope(run)} · Run ${run.run_id} · Report: ${run.report_path}${rawArtifacts.length ? ` · Raw: ${rawArtifacts.join(", ")}` : ""}`
     : "No run has been launched.";
+  if (run?.afi) elements.prophylaxisReport.textContent += ` · AFI ${run.afi.reason || run.afi.status}`;
   setProphylaxisBusy(["PENDING", "RUNNING"].includes(status));
   renderProphylaxisCharts(run);
   const results = run?.results || [];
@@ -2380,6 +2421,7 @@ function renderProphylaxisRun(run = state.prophylaxisRun) {
     elements.prophylaxisResults.replaceChildren(row);
     return;
   }
+  const afiShown = new Set();
   const rows = results.map((result) => {
     const row = document.createElement("tr");
     const payload = result.values || result.facts || {};
@@ -2429,6 +2471,10 @@ function renderProphylaxisRun(run = state.prophylaxisRun) {
       const cell = document.createElement("td");
       cell.textContent = value;
       row.append(cell);
+    }
+    if (run.afi?.devices?.[result.device_id] && !afiShown.has(result.device_id)) {
+      row.lastElementChild.append(afiSection(run.afi, result.device_id));
+      afiShown.add(result.device_id);
     }
     return row;
   });
@@ -2652,6 +2698,20 @@ async function loadProphylaxisTenants() {
   }
 }
 
+async function refreshAfi(runId, remaining = 40) {
+  if (state.prophylaxisRun?.run_id !== runId || !remaining) return;
+  try {
+    const run = await apiRequest(`/api/prophylaxis/runs/${runId}`, {headers: prophylaxisHeaders()});
+    if (state.prophylaxisRun?.run_id !== runId) return;
+    if (run.afi?.status === "PENDING") {
+      window.setTimeout(() => refreshAfi(runId, remaining - 1), 3000);
+    } else {
+      state.prophylaxisRun = run;
+      renderProphylaxisRun();
+    }
+  } catch (_) { /* A saved run can be reopened later. */ }
+}
+
 async function pollProphylaxisRun() {
   const run = state.prophylaxisRun;
   if (!run || !["PENDING", "RUNNING"].includes(run.status)) return;
@@ -2664,6 +2724,7 @@ async function pollProphylaxisRun() {
     if (["PENDING", "RUNNING"].includes(state.prophylaxisRun.status)) {
       window.setTimeout(pollProphylaxisRun, 1500);
     } else {
+      if (state.prophylaxisRun.afi?.status === "PENDING") refreshAfi(run.run_id);
       toast(`Profylaxia finished with status ${state.prophylaxisRun.status}.`,
         state.prophylaxisRun.status === "COMPLETED" ? "success" : "warning");
     }
@@ -2988,6 +3049,12 @@ function renderReportCommands() {
       item.append(term, description); overview.append(item);
     }
     elements.prophylaxisExplorerCommands.append(overview);
+    const afi = reportExplorerRun()?.afi;
+    if (afi && (afi.devices?.[device.netbox_id] || !afi.devices)) {
+      const section = afiSection(afi, device.netbox_id);
+      section.open = true;
+      elements.prophylaxisExplorerCommands.append(section);
+    }
     return;
   }
   if (category === "unsupported") {
@@ -3275,6 +3342,7 @@ elements.operatorToken.addEventListener("input", () => {
   state.operatorToken = "";
   setPill(elements.operatorStatus, "neutral", "Token required");
 });
+elements.afiTest.addEventListener("click", testAfiConnection);
 elements.ciscoTest.addEventListener("click", testCiscoIntegration);
 elements.zabbixSync.addEventListener("click", synchronizeZabbix);
 elements.inventoryStructureOpen.addEventListener("click", openInventoryStructure);
