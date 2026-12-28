@@ -36,6 +36,30 @@ HOST = Firmware("F5", "F5 C131", "F5OS-A", "1.8.4")
 SLUGS = {"IOS-XE": "cisco-ios-xe", "NX-OS": "cisco-nxos", "BIG-IP": "f5-big-ip-tmos"}
 
 
+TENANT_HW = """Sys::Hardware
+Hardware Version Information
+  Name cpus
+  Type base-board
+  Model Intel
+Hardware Version Information
+  Name host_platform
+  Type chassis
+  Model F5
+  Parameters -- --
+     Host platform name C131
+     Host software version F5OS-A
+Hardware Version Information
+  Name qat-0a
+  Type coproc
+     version FW: 2.2.0
+Platform
+  Name BIG-IP Tenant
+System Information
+  Type Z101
+  Chassis Serial -
+  Host Board Serial 0"""
+
+
 def sample(key):
     device = fixtures.device(1, 9)
     device["serial"] = "SERIAL01"
@@ -283,6 +307,33 @@ class Contract(unittest.TestCase):
         with self.assertRaisesRegex(AfiError, "PAIRING"):
             project_raw(report, device, [])
 
+    def test_tenant_rejects_ambiguous_or_incomplete_evidence(self):
+        for text in (TENANT_HW.replace("C131", "C131\n Host platform name C132"),
+                     TENANT_HW.replace("host_platform", "other"),
+                     TENANT_HW.replace("C131", "bad-code"), TENANT_HW + "\n" + TENANT_HW):
+            report, device = sample(BIG)
+            report["outputs"]["show sys hardware"]["stdout"] = text
+            with self.assertRaises(AfiError):
+                project_raw(report, device, [])
+        for command in ("show sys hardware", "show sys version"):
+            report, device = sample(BIG)
+            report["outputs"]["show sys hardware"]["stdout"] = TENANT_HW
+            report["outputs"][command]["truncated"] = True
+            with self.assertRaises(AfiError):
+                project_raw(report, device, [])
+
+    def test_tenant_does_not_contribute_to_discovery_of_verified_peer(self):
+        self.reply.side_effect = self.serve
+        report, device = sample(BIG)
+        report["outputs"]["show sys hardware"]["stdout"] = TENANT_HW
+        tenant = project_raw(report, device, [])
+        self.afi.process("run", {"1": "BIG-IP", "2": "BIG-IP"},
+                         {"1": tenant, "2": (BIG, NOW + timedelta(minutes=5))}, self.store)
+        rows = self.store.save_afi.call_args.args[1]["devices"]
+        self.assertEqual(rows["1"]["registrations"], [])
+        self.assertEqual(len(rows["2"]["registrations"]), 1)
+        self.assertEqual(sum(p.endswith("/observations") for p, _ in self.requests), 1)
+
     def test_contract_deduplication_and_all_platforms(self):
         self.reply.side_effect = self.serve
         samples = {str(n): (key, NOW + timedelta(minutes=n)) for n, key in
@@ -498,6 +549,37 @@ class Runs(unittest.TestCase):
             self.assertEqual(fields["Latest in train"], latest)
             self.assertEqual(fields["Latest known (all trains)"], "1.9.0")
 
+    def test_tenant_lookup_without_serial_and_with_hostname_mismatch(self):
+        device = self.netbox.get.return_value
+        device["device_type"]["model"] = "BIG-IP r4800"
+        device["serial"] = ""
+        for output in self.backend.execute.return_value.data["commands"]:
+            output["stdout"] = {
+                "show sys version": "Sys::Version\nMain Package\n Product BIG-IP\n Version 17.5.1.11\n Build 0.0.12",
+                "show sys hardware": TENANT_HW,
+                "list sys global-settings hostname": "hostname different.lab",
+            }.get(output["command"], output["stdout"])
+        run = self.launch("tenants/9/runs")
+        self.afi.pool.shutdown()
+        saved = self.service.get(UUID(run["run_id"]))
+        row = saved.afi["devices"]["1"]
+        self.assertEqual(row["discovery"], "READ_ONLY")
+        self.assertEqual(row["lookup"]["status"], "OK")
+        self.assertEqual(row["display"]["Hardware platform"], "F5 C131")
+        self.assertIn("hostname_mismatch", saved.model_dump_json())
+        self.netbox.patch.assert_not_called()
+        self.assertFalse(any(path.endswith("/observations") for path, _ in self.requests))
+        self.assertEqual([body for path, body in self.requests if path.endswith("/lookup")],
+                         [{"manufacturer": "F5", "product": "F5 C131", "platform": "BIG-IP",
+                           "installed": "17.5.1.11"}])
+        root = Path(run["report_path"]).parent
+        text = (root / "report.txt").read_text()
+        for value in ("BIG-IP Tenant", "F5 C131", "17.5.1.11", "READ_ONLY"):
+            self.assertIn(value, text)
+        self.assertNotIn("F5OS-A", row["display"])
+        data = json.loads((root / "report-data.json").read_text())
+        self.assertEqual(data["devices"][0]["afi"]["deployment"], "Tenant")
+
     def test_saved_enrichment_and_raw_separation(self):
         for key in (IOS, NX, BIG):
             with self.subTest(key=key):
@@ -514,7 +596,7 @@ class Runs(unittest.TestCase):
                 self.assertIn(key.installed, (root / "report.txt").read_text())
                 self.assertIn("Aricoma Firmware Intelligence", (root / "report.txt").read_text())
                 if key == BIG:
-                    self.assertIn("verzia hostiteľa nezistená", (root / "report.txt").read_text())
+                    self.assertNotIn("verzia hostiteľa nezistená", (root / "report.txt").read_text())
                 data = json.loads((root / "report-data.json").read_text())
                 self.assertEqual(data["devices"][0]["afi"]["installed"], key.installed)
                 before = self.conn.call_count

@@ -39,6 +39,10 @@ vm.runInNewContext(app.slice(app.indexOf("function afiSection("),
   assert.equal(section.children[1].children[1].className, "afi-warning");
   row.followup = {data: {evaluation: {status: "UPDATE_AVAILABLE"}}};
   assert.equal(context.afiSection(afi, 1).children[0].children[1].textContent, "UPDATE AVAILABLE");
+  const tenant = context.afiSection({devices: {1: {deployment: "Tenant",
+    display: {"Identity warning": "Catalog lookup only"}}}}, 1);
+  assert.match(tenant.children[0].textContent, /BIG-IP Tenant · Read only/);
+  assert.equal(tenant.children[1].children[1].className, "afi-warning");
   delete row.followup;
   delete row.lookup.data.evaluation;
   assert.equal(context.afiSection(afi, 1).children[0].children.length, 0);

@@ -7,7 +7,7 @@ import logging
 from threading import BoundedSemaphore, Timer
 
 from atlas.prophylaxis.afi import AfiClient, AfiError
-from atlas.prophylaxis.afi_evidence import PLATFORMS
+from atlas.prophylaxis.afi_evidence import PLATFORMS, TenantLookup
 from atlas.prophylaxis.run_models import utc_now
 
 
@@ -41,12 +41,16 @@ def evaluation_fields(evaluation):
 def describe(row):
     """One safe display projection shared by the report explorer and TXT."""
     fields = {"Platform": row["platform"]}
-    if row["platform"] == "BIG-IP":
-        fields["F5OS-A"] = "verzia hostiteľa nezistená"
+    if row.get("deployment") == "Tenant":
+        fields["Deployment"] = "BIG-IP Tenant"
+        fields["Hardware platform"] = row["model"]
+        fields["Identity warning"] = "Catalog lookup only. Tenant data does not verify chassis identity."
     if "reason" in row:
         fields["Skipped"] = row["reason"]
         return fields
-    fields.update({"Model": row["model"], "Installed": row["installed"], "Measured": row["measured"]})
+    if "Hardware platform" not in fields:
+        fields["Model"] = row["model"]
+    fields.update({"Installed": row["installed"], "Measured": row["measured"]})
     fields["Discovery"] = row["discovery"]
     if records := row.get("registrations"):
         last = records[-1]
@@ -176,7 +180,7 @@ class AfiService:
                     rows[device] = {"platform": platform, "reason": sample}
                 else:
                     key, measured = sample
-                    groups[key].append((device, measured))
+                    groups[key, isinstance(sample, TenantLookup)].append((device, measured))
             retry = {}
             if groups:
                 client = self.connect()
@@ -185,13 +189,17 @@ class AfiService:
                 )
                 if reader is None:
                     raise AfiError(read_status)
-                for key, samples in groups.items():
+                for (key, tenant), samples in groups.items():
                     times = [stamp for _, stamp in samples]
-                    result = self.evaluate(client, reader, writer, discovery, key, times)
+                    if tenant:
+                        result = self.evaluate(client, reader, None, "READ_ONLY", key, times)
+                        result["deployment"] = "Tenant"
+                    else:
+                        result = self.evaluate(client, reader, writer, discovery, key, times)
                     for device, measured in samples:
                         rows[device] = {**asdict(key), **result, "measured": measured.isoformat()}
                     if result["lookup"]["status"] == "NO_DATA":
-                        retry[key] = [device for device, _ in samples]
+                        retry[key, tenant] = [device for device, _ in samples]
             self.save(store, run_id, rows, "RECHECK_SCHEDULED" if retry else "DONE")
             if retry:
                 # Bound pending timers while waiting. Do not retain response
@@ -279,7 +287,7 @@ class AfiService:
             reader, _, read_status, _ = self._credentials(client, include_writer=False)
             if reader is None:
                 raise AfiError(read_status)
-            for key, devices in retry.items():
+            for (key, _tenant), devices in retry.items():
                 row = rows[devices[0]]
                 records = row["registrations"]
                 mid = (records[-1]["model_id"] if records else

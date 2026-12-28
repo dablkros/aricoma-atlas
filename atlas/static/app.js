@@ -2352,6 +2352,7 @@ function afiSection(afi, id) {
   const heading = document.createElement("summary");
   heading.textContent = "Aricoma Firmware Intelligence (AFI)";
   const row = afi.devices?.[id];
+  if (row?.deployment === "Tenant") heading.textContent += " · BIG-IP Tenant · Read only";
   const assessment = (row?.followup || row?.lookup)?.data?.evaluation;
   if (assessment) {
     const badge = document.createElement("span");
@@ -2370,7 +2371,7 @@ function afiSection(afi, id) {
     const detail = document.createElement("dd");
     title.textContent = label;
     detail.textContent = value;
-    if (label.endsWith("Inventory warning")) field.className = "afi-warning";
+    if (label.endsWith("Inventory warning") || label === "Identity warning") field.className = "afi-warning";
     field.append(title, detail);
     fields.append(field);
   }

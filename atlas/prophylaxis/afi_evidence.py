@@ -2,6 +2,7 @@
 
 from datetime import datetime
 import re
+from typing import NamedTuple
 
 from atlas.prophylaxis.afi import AfiError, Firmware
 from atlas.prophylaxis.inventory import cisco_chassis, hostname_matches, model_matches, raw_identity
@@ -52,17 +53,57 @@ def cisco(platform, pid, version, text):
     return Firmware("Cisco", pid.upper(), platform, version)
 
 
+class TenantLookup(NamedTuple):
+    """Tenant CLI evidence permits catalog reads only."""
+    key: Firmware
+    measured: datetime
+
+
+def tenant_platform(report):
+    hardware = report["outputs"].get("show sys hardware", {})
+    text = (hardware.get("stdout") or "").replace("\r", "")
+    if not re.search(r"(?im)^[ \t]*Name[ \t]+BIG-IP[ \t]+Tenant\b", text):
+        return None
+    require(hardware.get("status") == "success" and not hardware.get("truncated"), "HARDWARE_INCOMPLETE")
+
+    def values(body, field):
+        return re.findall(rf"(?im)^[ \t]*{field}[ \t]+(.+?)[ \t]*$", body)
+
+    sections = re.split(r"(?im)^[ \t]*(Hardware Version Information|Platform|System Information)[ \t]*$", text)
+    hosts = []
+    platforms = []
+    for title, body in zip(sections[1::2], sections[2::2]):
+        names = values(body, "Name")
+        if title.lower() == "platform":
+            platforms.extend(names)
+        elif title.lower() == "hardware version information" and names == ["host_platform"]:
+            hosts.append(body)
+    require(platforms == ["BIG-IP Tenant"] and len(hosts) == 1, "PLATFORM_UNVERIFIED")
+    codes = values(hosts[0], "Host platform name")
+    require(values(hosts[0], "Type") == ["chassis"] and len(codes) == 1, "PLATFORM_UNVERIFIED")
+    return codes[0]
+
+
 def project_raw(report, device, checks):
     info = report["device"]
     platform = PLATFORMS[info["platform"]]
     require(info["netbox_id"] == device["id"] and info.get("device_type")
             and info["device_type"] == device["device_type"].get("model"))
     require(report["connection"]["status"] == "connected")
-    require(all(row.evaluation == EvaluationOutcome.PASS for row in checks))
     command = "show sys version" if platform == "BIG-IP" else "show version"
     output = report["outputs"].get(command, {})
     require(output.get("status") == "success" and not output.get("truncated"), "VERSION_INCOMPLETE")
+    measured = datetime.fromisoformat(output["finished_at"].replace("Z", "+00:00"))
+    require(measured.utcoffset() is not None, "INVALID_TIME")
     facts, _ = overview(report)
+    if platform == "BIG-IP" and (code := tenant_platform(report)):
+        text = output["stdout"]
+        require(re.findall(r"(?im)^[ \t]*Product[ \t]+(\S+)", text) == ["BIG-IP"], "PLATFORM_UNVERIFIED")
+        version = facts.get("os_version")
+        require(version and re.findall(r"(?im)^[ \t]*Version[ \t]+(\S+)", text) == [version],
+                "VERSION_INCOMPLETE")
+        return TenantLookup(Firmware("F5", "F5 " + code, platform, version), measured)
+    require(all(row.evaluation == EvaluationOutcome.PASS for row in checks))
     identity = raw_identity(report)
     require(identity.serial_number and identity.model and not identity.conflicting_names)
     require(facts.get("os_version"), "VERSION_INCOMPLETE")
@@ -83,8 +124,6 @@ def project_raw(report, device, checks):
         key = Firmware("F5", "F5 " + model, platform, version)
     else:
         key = cisco(platform, verified_pid(report, device), version, text)
-    measured = datetime.fromisoformat(output["finished_at"].replace("Z", "+00:00"))
-    require(measured.utcoffset() is not None, "INVALID_TIME")
     return key, measured
 
 

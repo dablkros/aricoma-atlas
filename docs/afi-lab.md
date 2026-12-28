@@ -87,8 +87,8 @@ sudo atlasctl deploy
 | --- | --- |
 | IOS-XE | Jedno šasi z `show inventory`, zhoda s NetBoxom a verzia IOS-XE z `show version`. Vyskúšaj aj C9500-48Y4C a C9200L-24T-4X. Nejednoznačný stack sa preskočí. |
 | NX-OS | Overené šasi a verzia NX-OS vrátane prípony, napr. `10.3(5)M`. PID Nexus sám nestačí. |
-| BIG-IP | `show sys version` a jednoznačný model a sériové číslo z `show sys hardware` zhodné s evidenciou tenanta v NetBoxe. Bez väzby na konkrétny model sa zápis preskočí. Publikovaná verzia pri `unverified_pairing` nepotvrdzuje kompatibilitu. |
-| F5OS-A | Samostatný zber hostiteľa v tomto Atlase chýba. V reporte BIG-IP ostáva „verzia hostiteľa nezistená“. Over iba syntetický prípad `host` nižšie. |
+| BIG-IP Tenant | Spusti Identity alebo Full Collection. V kompletnom výstupe over Product BIG-IP a Version zo `show sys version`, Name BIG-IP Tenant v sekcii Platform a Host platform name v bloku host_platform typu chassis zo `show sys hardware`. Pri C131 očakávaj v GUI a TXT Hardware platform F5 C131, Discovery READ_ONLY a výsledok lookupu aj pri chýbajúcom sériovom čísle alebo konflikte hostname. V JSON over `deployment=Tenant` a prázdne `registrations`. V AFI skontroluj, že tenant nevytvoril discovery zápis. Pri `unverified_pairing` publikovaná verzia nepotvrdzuje kompatibilitu. |
+| BIG-IP s overeným šasi | Discovery vyžaduje jednoznačný model a sériové číslo z `show sys hardware` zhodné s evidenciou v NetBoxe a úspešné kontroly identity. |
 
 Výsledok je v `.runtime/prophylaxis/runs/<UUID>/result.json` pod `afi.devices`
 podľa lokálneho ID zariadenia, v `report-data.json` a `report.txt`.
