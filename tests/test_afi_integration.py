@@ -250,6 +250,9 @@ class Contract(unittest.TestCase):
             with self.assertRaisesRegex(AfiError, "WRONG_CLIENT_SCOPE"):
                 self.api.verify(READ, False)
         self.reply.return_value = response({"status": "ok", "version": "0.7.0"})
+        self.api.health()
+        self.assertEqual(self.api.health_version, "0.7.0")
+        self.reply.return_value = response({"status": "degraded", "version": "0.7.0"})
         with self.assertRaisesRegex(AfiError, "HEALTH_OR_VERSION_MISMATCH"):
             self.api.health()
         self.reply.return_value = response({"model_id": 13})

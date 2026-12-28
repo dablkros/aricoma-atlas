@@ -86,7 +86,7 @@ class AfiService:
             return result
         try:
             client = self.connect()
-            result.update(health="OK", version="0.6.0", origin=client.url.netloc)
+            result.update(health="OK", version=client.health_version, origin=client.url.netloc)
         except AfiError as exc:
             result["health"] = str(exc)
             return result

@@ -170,8 +170,12 @@ class AfiClient:
 
     def health(self):
         data = self.call("health")
-        if data.get("status") != "ok" or data.get("version") != "0.6.0":
+        version = data.get("version")
+        # Atlas and AFI are released together. Health is a liveness check here.
+        # Endpoint-specific Pydantic validation remains the compatibility guard.
+        if data.get("status") != "ok":
             raise AfiError("HEALTH_OR_VERSION_MISMATCH")
+        self.health_version = version if isinstance(version, str) else "unknown"
 
     def verify(self, token, write):
         if not isinstance(token, str) or not re.fullmatch(r"afi_[A-Za-z0-9_-]{43}", token):
