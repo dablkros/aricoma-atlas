@@ -1,4 +1,4 @@
-# Atlas a AFI 0.6.0 v labe
+# Atlas a AFI v labe
 
 ## Pripojenie
 
@@ -18,8 +18,11 @@ do `.runtime/afi-ca.pem`. Súkromný kľúč patrí výlučne na AFI.
 Súbory musia byť čitateľné pre používateľa `atlas`. Backend dostane CA
 iba na čítanie. Overenie TLS a mena servera je povinné.
 
-1. Na AFI skontroluj `/api/v1/health` a `/api/openapi.json`. Klient je viazaný na
-   verziu 0.6.0. V **API clients** vytvor `atlas-read` bez oprávnenia na zápis.
+1. Na AFI skontroluj `/api/v1/health` a `/api/openapi.json`. Atlas vyžaduje
+   `status=ok`. Verzia je informatívna. Na čítanie aj zápis stačí jeden klient
+   s **Catalog read + Atlas Discovery write**. V takom prípade použi rovno
+   konfiguráciu s `discovery_enabled: true` a príkaz `set discovery` uvedené nižšie.
+   Pre klienta s právom iba na čítanie použi `set read`.
 2. V **Managed Catalog** over pilotné modely. V **Data sources** na AFI spusti
    **Test** a **Sync now** pre Cisco Software, Cisco EoX, F5OS-A a F5 BIG-IP.
    Skontroluj konkrétne PID, preskočené položky a čas posledného úspechu.
@@ -51,12 +54,12 @@ zápise do AFI.
    vyber iba lab tenanta a spusti zber. Pre štandardné Cisco kontroly musí byť
    k dispozícii úspešná identita vrátane overeného PID a sériového čísla.
 2. Po dokončení behu počkaj na samostatný výsledok AFI. V **Browse reports →
-   Overview** a TXT porovnaj inštalovanú verziu s CLI. Pri Cisco porovnaj aj
-   pôvodné Software Suggestion a EoX s jednotlivými zdrojmi AFI. Dátum
+   Overview** a TXT porovnaj inštalovanú verziu s CLI. Pri Cisco skontroluj
+   odporúčania a zdroj `cisco-eox` podľa dostupnosti údajov v AFI. Dátum
    synchronizácie zdroja a čas lookupu sú rôzne údaje.
 3. Skontroluj, že `Discovery` je `OFF`, AFI nezaznamenalo nový zápis, raw JSON
    ani týždenné logy neobsahujú doplnok AFI a počet kontrol sa nezmenil.
-4. Pre izolovaný test zápisu vytvor druhého API klienta `atlas-discovery-lab`
+4. Pre izolovaný test zápisu použi API klienta `atlas-discovery-lab`
    s **Atlas Discovery write**. Zápis môže aktivovať model a meniť
    `first_seen` a `last_seen`. Do rovnakého súboru doplň druhý riadok.
 
@@ -142,7 +145,10 @@ Po skúške zruš dočasného klienta v AFI.
   opätovné spárovanie. `sudo atlasctl integrations afi clear discovery`
   alebo `clear read` uloží prázdnu aktuálnu verziu KV. Staršie verzie môžu
   zostať v OpenBao a token treba zrušiť aj v AFI.
-- Pre návrat na čítanie odstráň `discovery_enabled` alebo nastav `false`.
+- Platný samostatný token `read` má pri čítaní prednosť. Ak chýba alebo
+  AFI odpovie na overenie čítacieho tokenu HTTP 401, Atlas overí a použije
+  `discovery` aj na čítanie. Samotné uloženie tokenu nepovolí zápis.
+  Pre návrat na čítanie odstráň `discovery_enabled` alebo nastav `false`.
   Pre úplné vypnutie nastav `enabled: false`. Zmeny súboru aplikuj cez deploy.
   V prostredí mimo Compose majú rovnaký účel `ATLAS_AFI_ENABLED`,
   `ATLAS_AFI_DISCOVERY_ENABLED`, `ATLAS_AFI_BASE_URL` a `ATLAS_AFI_CA_FILE`.
@@ -167,7 +173,7 @@ a lokálne OpenAPI AFI 0.6.0 z revízie `01356ee`. Testy používajú syntetick�
 | Platforma | Dôkaz | Discovery a replay | Lookup | Report | Výpadok 503 |
 | --- | --- | --- | --- | --- | --- |
 | IOS-XE | Mock CLI a HTTPS | OK | OK | Beh a TXT OK | OK |
-| NX-OS | Mock CLI a HTTPS | OK | OK | Beh a TXT vrátane Cisco OK | OK |
+| NX-OS | Mock CLI a HTTPS | OK | OK | Beh a TXT s údajmi AFI OK | OK |
 | BIG-IP | Mock CLI a HTTPS | OK | UNKNOWN, unverified_pairing | Beh a TXT OK | OK |
 | F5OS-A | Syntetický HTTPS mock | OK | CONFIRMED pre testovacie dáta | Projekcia údajov OK, bez zberu hostiteľa | OK |
 
@@ -187,7 +193,7 @@ Anonymizovaný výber z úspešného testu na macOS s Pythonom 3.14
 bez natívneho modulu `ansible-pylibssh` je uvedený nižšie.
 
 ```text
-Ran 822 tests in 23.215s
+Ran 803 tests in 23.564s
 OK
 Atlas HTTPS mock OK, unknown CA and wrong SAN rejected
 iosxe discovery + replay OK

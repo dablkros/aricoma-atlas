@@ -330,6 +330,8 @@ def classify_command_record(
                 "not_executed": ("error", "not_executed"),
                 "ssh_channel_failed": ("error", "ssh_channel_failed"),
                 "tmsh_error": ("error", "tmsh_error"),
+                "tmsh_syntax_error": ("error", "tmsh_syntax_error"),
+                "tmsh_system_error": ("error", "tmsh_system_error"),
                 "unsupported_command": ("unsupported", "unsupported_command"),
                 "severity_filter_rejected": ("unsupported", "severity_filter_rejected"),
                 "missing_device_timezone": ("error", "missing_device_timezone"),

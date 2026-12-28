@@ -72,6 +72,16 @@ NO_MATCH = "No log message found that matches query. File may be empty"
 UNSUPPORTED = re.compile(r"(?im)^[ \t]*(?:unsupported command|command not supported|unrecognized command|invalid input)\b")
 
 
+# Only an explicit rejection of the pipe, grep or its pattern permits a retry.
+FILTER_REJECTED = re.compile(
+    r"(?im)^[ \t]*(?:usage: grep\b|grep:[ \t]*(?:invalid|illegal|unknown|unrecognized|"
+    r"unsupported|bad|unmatched|conflicting|missing)\b|"
+    r"(?:syntax error|unexpected argument|invalid command|unknown command|unsupported command|"
+    r"invalid input|unrecognized command|error:)(?:(?!show[ \t]+sys[ \t]+log)[^\r\n])*?"
+    r"(?:\bgrep\b|\||(?<!\w)-E\b|\^\[ \]\*))"
+)
+
+
 def no_matching_logs(text):
     # TMSH can include its section heading. Never match a historical event
     # merely containing the message or a response with additional diagnostics.
@@ -158,8 +168,6 @@ def drain(channel, limit, deadline, *, log=False):
     diagnostics = {"stderr": stderr} if stderr else {}
     if rc == -1 or not channel.eof_received:
         return {**diagnostics, "message": "incomplete_output"}
-    if log and any(re.search(r"(?im)^[ \t]*(?:grep:|usage: grep\b)", text) for text in (stdout, stderr)):
-        return {**diagnostics, "message": "severity_filter_rejected"}
     if log and not stdout.strip() and no_matching_logs(stderr):
         return {"stdout": stderr, "stderr": stderr}
     if log and no_matching_logs(stdout) and not stderr.strip():
@@ -170,7 +178,7 @@ def drain(channel, limit, deadline, *, log=False):
         evidence = stderr + "\n" + "\n".join(
             line for line in stdout.splitlines()
             if re.match(r"(?i)^\s*(?:syntax error|permission denied|access denied|"
-                        r"invalid date|unexpected argument|invalid command|unknown command|"
+                        r"grep:|usage: grep\b|invalid date|unexpected argument|invalid command|unknown command|"
                         r"unsupported command|command not supported|unrecognized command|invalid input|"
                         r"not authorized|not permitted|insufficient (?:access|privilege)|truncated output|"
                         r"output (?:was |has been )?truncated|error:|[0-9a-f]{8}:\d+:)", line)
@@ -181,6 +189,18 @@ def drain(channel, limit, deadline, *, log=False):
         return {**diagnostics, "message": "permission denied"}
     if TRUNCATED.search(evidence):
         return {**diagnostics, "message": "incomplete_output"}
+    if log:
+        # Keep command diagnostics separate from the contents of historical logs.
+        if FILTER_REJECTED.search(evidence):
+            return {**diagnostics, "message": "severity_filter_rejected"}
+        if re.search(r"(?im)^[ \t]*grep:", evidence):
+            return {**diagnostics, "message": "command_execution_error"}
+        if re.search(r"(?im)^[ \t]*(?:syntax error|unexpected argument)", evidence):
+            return {**diagnostics, "message": "tmsh_syntax_error"}
+        if re.search(r"(?im)^[ \t]*(?:invalid|unknown) command", evidence):
+            return {**diagnostics, "message": "unsupported_command"}
+        if re.search(r"(?im)^[ \t]*[0-9a-f]{8}:\d+:", evidence):
+            return {**diagnostics, "message": "tmsh_system_error"}
     if UNSUPPORTED.search(evidence):
         return {**diagnostics, "message": "unsupported_command"}
     if ERROR.search(evidence):
@@ -264,6 +284,16 @@ def collect(p, emit=None):
             limit = LOG_LIMIT if command.startswith("show sys log ") else min(p["max_bytes"], 1048576)
             record = execute(transport, command, p["command_timeout"], limit,
                              (p["password"], p["username"]))
+            if (record.get("message") == "severity_filter_rejected"
+                    and command.startswith("show sys log ") and " | grep -E " in command
+                    and transport.is_active()):
+                # Reuse the validated range, on one new channel, at most once.
+                bounded = command.partition(" | ")[0]
+                first_start = record["started_at"]
+                record = execute(transport, bounded, p["command_timeout"], limit,
+                                 (p["password"], p["username"]))
+                record["started_at"] = first_start
+                record["filter_fallback"] = "severity_filter_rejected"
             if emit is None:
                 records.append(record)
             else:

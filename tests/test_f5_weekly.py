@@ -73,9 +73,14 @@ class WindowTests(unittest.TestCase):
             (Channel(marker, eof=False), "incomplete_output"),
             (Channel(marker, rc=-1), "incomplete_output"),
             (Channel(marker, stderr=b"Permission denied"), "permission denied"),
-            (Channel(b"Syntax Error: unexpected argument"), "tmsh_error"),
+            (Channel(b"Syntax Error: unexpected argument"), "tmsh_syntax_error"),
+            (Channel(b"", stderr=b"Syntax Error: unexpected argument"), "tmsh_syntax_error"),
+            (Channel(b"01020036:3: operation failed"), "tmsh_system_error"),
+            (Channel(b"Unknown command"), "unsupported_command"),
+            (Channel(b"grep: invalid option", stderr=b"Permission denied"), "permission denied"),
             (Channel(b"Unsupported command"), "unsupported_command"),
             (Channel(b"grep: invalid option"), "severity_filter_rejected"),
+            (Channel(b"grep: memory exhausted"), "command_execution_error"),
             (Channel(b"", stderr=b"Usage: grep [OPTION]"), "severity_filter_rejected"),
             (Channel(b"Output was truncated"), "incomplete_output"),
         ):
@@ -134,6 +139,33 @@ class WindowTests(unittest.TestCase):
         self.assertNotIn("fixture", str(records))
         self.assertTrue(all(c.command.startswith(("show ", "list ", "cd /; list ", "cd /; show ")) for c in channels))
 
+    def test_only_explicit_filter_rejection_retries_once(self):
+        channels = [Channel() for _ in tmsh.FULL] + [
+            Channel(b"", stderr=b'Syntax Error: unexpected argument "|"'),
+            Channel(b"grep: invalid option"),
+            Channel(b"Syntax Error: unexpected argument"),
+            Channel(b"Syntax Error: Invalid Date"),
+            Channel(b"Permission denied: grep"),
+            Channel(b"01020036:3: operation failed"),
+            Channel(b"Syntax Error: invalid command show sys log ltm range abc | grep -E abc"),
+            Channel(b""),
+        ]
+        emitted = []
+        with patch("paramiko.SSHClient") as factory:
+            transport = factory.return_value.__enter__.return_value.get_transport.return_value
+            transport.open_session.side_effect = channels
+            tmsh.collect(dict(host="example.invalid", port=22, username="user", password="pwd",
+                              connect_timeout=3, command_timeout=2, known_hosts_path="mock",
+                              mode="full_collection", max_bytes=1048576, log_range=RANGE), emitted.append)
+        logs = emitted[len(tmsh.FULL):]
+        self.assertEqual(len(logs), 7)
+        self.assertEqual(transport.open_session.call_count, len(tmsh.FULL) + 8)
+        self.assertEqual(logs[0]["filter_fallback"], "severity_filter_rejected")
+        self.assertEqual(logs[0]["command"], "show sys log ltm range " + RANGE)
+        self.assertEqual(logs[0]["message"], "severity_filter_rejected")
+        self.assertTrue(all("filter_fallback" not in item for item in logs[1:]))
+        self.assertEqual([item["command"] for item in logs[1:]], list(tmsh.log_commands(RANGE)[1:]))
+
     def test_vpn_window_forwarding(self):
         request = collector_app.CollectorRequest(
             host="192.0.2.1", port=22, platform=tmsh.PLATFORM, transport="ssh", credentials={},
@@ -160,6 +192,12 @@ class WeeklyDownloadTests(unittest.TestCase):
             self.assertEqual([d for p in parts for d in p["devices"]], reports)
 
     def test_weekly_records_and_no_matches_round_trip(self):
+        self.check_weekly_round_trip(False)
+
+    def test_filter_retry_preserves_range_and_filters_downloads(self):
+        self.check_weekly_round_trip(True)
+
+    def check_weekly_round_trip(self, retry):
         device = fixtures.device(1, 9)
         device["site"] = {"name": "DC", "time_zone": "Europe/Bratislava"}
         device["custom_fields"]["profylaxia_checks"] = ["full_collection"]
@@ -170,6 +208,8 @@ class WeeklyDownloadTests(unittest.TestCase):
 
         def collect(**kw):
             channels = [Channel() for _ in tmsh.FULL] + [Channel(v.encode()) for v in outputs.values()]
+            if retry:
+                channels.insert(len(tmsh.FULL), Channel(b'Syntax Error: unexpected argument "grep"'))
             with patch("paramiko.SSHClient") as factory:
                 client = factory.return_value.__enter__.return_value
                 client.get_transport.return_value.open_session.side_effect = channels
@@ -194,6 +234,17 @@ class WeeklyDownloadTests(unittest.TestCase):
         self.assertEqual(self.client.get(url + "/devices/1", headers=self.headers).json()["weekly_logs"], manifest)
         for kind, file, item in zip(outputs, manifest["files"], exported["collection_output"][-7:], strict=True):
             self.assertEqual(file["command"], item["command"])
+            if retry and kind == "ltm":
+                self.assertEqual(file["filter_fallback"], "severity_filter_rejected")
+                self.assertEqual(item["command"], "show sys log ltm range " +
+                                 self.backend.execute.call_args.kwargs["f5_log_range"])
+                zipped = self.client.get(url + "/devices/1/logs/logs.zip", headers=self.headers)
+                with ZipFile(io.BytesIO(zipped.content)) as archive:
+                    self.assertEqual(archive.read("ltm.log"), item["raw_cli"].encode())
+                    self.assertNotIn(b"notice drop", archive.read("ltm.log"))
+            else:
+                self.assertNotIn("filter_fallback", file)
+                self.assertIn(" | grep -E ", item["command"])
             self.assertTrue(item["command"].startswith(f"show sys log {kind} range "))
             self.assertEqual(item["status"], "success")
             self.assertIsNone(item["error"])

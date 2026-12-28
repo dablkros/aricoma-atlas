@@ -10,10 +10,6 @@ path "atlas/data/zabbix/api" {
   capabilities = ["read"]
 }
 
-path "atlas/data/integrations/cisco/support-api" {
-  capabilities = ["read"]
-}
-
 path "atlas/data/integrations/afi/read" {
   capabilities = ["read"]
 }

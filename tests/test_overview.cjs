@@ -72,11 +72,8 @@ function overview() {
     guide: "https://www.cisco.com/guide",
   };
   context.renderReportCommands();
-  assert.equal(overview()["Hardware EoX"], "No EoX record (SSA_ERR_026)");
-  assert.equal(overview()["Software Suggestion"], "10.5(6), 10.6(4)");
-  const sw = elements.prophylaxisExplorerCommands.children[0].children.find(
-    item => item.children[0].textContent === "Software EoX");
-  assert.equal(sw.children[1].children[1].href, "https://www.cisco.com/guide");
+  assert.equal(overview()["Hardware EoX"], undefined);
+  assert.equal(overview()["Software Suggestion"], undefined);
 })().catch(err => {console.error(err); process.exitCode = 1;});
 
 {
@@ -110,6 +107,14 @@ function overview() {
   const panel = elements.prophylaxisExplorerCommands.children.at(-1);
   assert.match(panel.children[3].textContent, /3 Error · 32.*4 Warning · 9/);
   assert.match(panel.children[4].textContent, /Dropped 809/);
+  weekly.renderWeeklyLogs({collection_window: {severity_filter: "0-4"}, files: [
+    {log_type: "ltm", status: "success", query_result: "records_observed",
+      filter_fallback: "severity_filter_rejected",
+      severity_counts: {0:0, 1:0, 2:0, 3:1, 4:0, 5:2, 6:0, 7:0, unclassified:0}},
+  ]}, "");
+  assert.match(rows[3][1].textContent, /F5 rejected grep · Atlas filter/);
+  assert.doesNotMatch(elements.prophylaxisExplorerCommands.children.at(-1).children[4].textContent,
+    /before transfer/);
   assert.equal(rows[1][3].textContent, "12-15 09:00:00 / 12-14 08:00:00");
 }
 

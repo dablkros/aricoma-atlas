@@ -68,7 +68,7 @@ sudo atlasctl zabbix status
 sudo atlasctl zabbix sync
 sudo atlasctl zabbix credentials
 sudo atlasctl zabbix logs -f
-sudo atlasctl integrations cisco test
+sudo atlasctl integrations afi set discovery
 sudo atlasctl vpn list
 sudo atlasctl vpn resolve --device-id 101
 sudo atlasctl vpn validate customer-a-primary
@@ -896,8 +896,7 @@ zoznam kvôli kompatibilite so staršími odpoveďami a testovacími fixtures.
 | `atlasctl oxidized reconcile` | `POST /api/oxidized/sync` | Obe cesty používajú shared reconciliation service. |
 | `atlasctl zabbix sync` | `POST /api/zabbix/sync` | CLI, API aj potvrdený Monitoring Provisioning používajú spoločný `ZabbixSyncService`. |
 | `atlasctl zabbix status` | `GET /api/zabbix/status` | Overí Zabbix verziu, autentifikáciu a prístup k hostom. |
-| `atlasctl integrations cisco test` | `POST /api/integrations/cisco/test` | Chránená diagnostika beží v backend kontajneri a nevypisuje secret ani access token. |
-| `atlasctl integrations afi set` a `clear` | `POST /api/integrations/afi/test` | [AFI 0.6.0](docs/afi-lab.md) používa samostatné tokeny v OpenBao. GUI iba testuje spojenie a zobrazuje výsledky. |
+| `atlasctl integrations afi set` a `clear` | `POST /api/integrations/afi/test` | [AFI](docs/afi-lab.md) podporuje jeden token pre čítanie aj zápis alebo samostatné tokeny v OpenBao. |
 | prioritný Oxidized node | `POST /api/oxidized/devices/{name}/backup` | Požiadavka node iba zaradí; výsledok backupu spravuje Oxidized. |
 
 `atlasctl deploy` a `atlasctl openbao` nemajú UI ani API ekvivalent.
@@ -1263,7 +1262,7 @@ sudo atlasctl zabbix status
 sudo atlasctl zabbix sync
 sudo atlasctl zabbix credentials
 sudo atlasctl zabbix logs [docker compose logs options]
-sudo atlasctl integrations cisco test
+sudo atlasctl integrations afi set discovery
 sudo atlasctl prophylaxis logs [docker compose logs options]
 sudo atlasctl backend logs [docker compose logs options]
 sudo atlasctl proxy logs [docker compose logs options]
@@ -1290,7 +1289,7 @@ Význam:
 | `sudo atlasctl zabbix sync` | Zosúladí `monitoring_enabled=true` zariadenia z NetBoxu do Zabbixu. |
 | `sudo atlasctl zabbix credentials` | Zobrazí HTTPS URL a administrátorské prihlasovacie údaje z OpenBao iba v lokálnej sudo session. |
 | `sudo atlasctl zabbix logs -f` | Sleduje Zabbix server, web a databázové logy. |
-| `sudo atlasctl integrations cisco test` | Overí Cisco OAuth, Software Suggestion a EoX entitlement cez Atlas backend. |
+| `sudo atlasctl integrations afi set discovery` | Overí a uloží AFI token s právom čítať katalóg a registrovať modely. |
 | `sudo atlasctl prophylaxis logs -f` | Sleduje iba bezpečné profylaxia/Ansible diagnostické eventy z backendu. |
 | `sudo atlasctl backend logs -f` | Sleduje live logy Atlas FastAPI backendu. |
 | `sudo atlasctl proxy logs -f` | Sleduje live logy Nginx HTTPS ingressu. |
@@ -1573,8 +1572,9 @@ atlas/
 │               └── snmp
 │
 ├── integrations/
-│   └── cisco/
-│       └── support-api
+│   └── afi/
+│       ├── discovery
+│       └── read
 │
 ├── netbox/
 │   └── ...
@@ -1589,8 +1589,7 @@ atlas/
 Význam:
 
 - `atlas/devices/credentials/*` – spoločná hierarchia účelovo oddelených credentials pre spravované zariadenia,
-- `atlas/integrations/afi/read` a `atlas/integrations/afi/discovery` – oddelené AFI API tokeny viazané na server,
-- `atlas/integrations/cisco/support-api` – globálny Cisco Support API Client ID a Client Secret,
+- `atlas/integrations/afi/discovery` a voliteľný `atlas/integrations/afi/read` – AFI tokeny viazané na server,
 - `atlas/netbox/*` – interné NetBox secrets,
 - `atlas/zabbix/api` – token obmedzeného Atlas API používateľa,
 - `atlas/zabbix/admin` a `atlas/zabbix/database` – iba deployment/bootstrap secrets,
@@ -1624,7 +1623,7 @@ Oddelená operator identita pre autentifikovaný `generate-root` workflow. Nepou
 
 Runtime machine identita Atlas aplikácie. Samostatná policy `atlas-backend`
 povoľuje iba `read` pre presné token paths `atlas/data/netbox/api`,
-`atlas/data/zabbix/api`, `atlas/data/integrations/cisco/support-api`,
+`atlas/data/zabbix/api`,
 `atlas/data/integrations/afi/read`, `atlas/data/integrations/afi/discovery` a device
 credentials pod `atlas/data/devices/credentials/*`. Neposkytuje `list`, zápis,
 mazanie, root operácie ani prístup k admin, PostgreSQL, Redis alebo deployer
@@ -1638,30 +1637,10 @@ povoľuje `create`, `read` a `update` výhradne na presných listoch
 `atlas/data/devices/credentials/+/+/`. Nepovoľuje listovanie profilov,
 mazanie ani prístup k iným OpenBao stromom.
 
-Cisco Support API credentials sa vkladajú manuálne do KV v2 mountu `atlas` na
-relatívnu cestu `integrations/cisco/support-api`:
-
-```json
-{
-  "client_id": "...",
-  "client_secret": "..."
-}
-```
-
-Atlas neposkytuje CLI na ich zápis. Po vytvorení alebo rotácii secretu možno
-bezpečne overiť OAuth a oba API entitlementy cez
-`sudo atlasctl integrations cisco test`. Výstup obsahuje iba stavové kódy.
-Podrobný kontrakt a plán zapojenia do profylaxie je v
-[Cisco Support API integration](docs/cisco-support-api.md).
-
-Pre NetBox platformy `cisco-ios`, `cisco-ios-xe`, `cisco-cbs`,
-`cisco-cbs250-350`, `cisco-nxos` a `cisco-asa` používa compliance skupina
-overený `device.serial` pre hardvérový EoX, presný `device_type.model` ako
-Cisco base PID pre Software Suggestion a zozbieranú verziu pre softvérový EoX.
-Lookup sa vykoná iba po zhode serialu a modelu so zariadením. Chýbajúce
-entitlementy, nepokrytý PID alebo nedostupné Cisco API vracajú `UNKNOWN` a
-nemenia úspešný zber zariadenia na connection failure. CBS softvérový EoX
-posiela release bez OS typu, pretože Cisco EoX samostatný CBS typ neuvádza.
+Pre IOS-XE a NX-OS poskytuje firmware a dostupné EoX údaje [AFI](docs/afi-lab.md).
+Atlas neposiela výrobcom požiadavky na Cisco Software Suggestion alebo EoX.
+Po aktualizácii politiky stráca backend prístup k pôvodnému Cisco secretu.
+Samotný secret v OpenBao ostáva až do jeho samostatného vyradenia.
 
 Fresh OpenBao bootstrap tieto policies, AppRoles a machine identities vytvorí alebo zosúladí automaticky. Na už existujúcej inštalácii spusti `sudo atlasctl openbao` a zvoľ `2. Reconcile Atlas backend roles`. Operácia zosúladí `atlas-backend`, `atlas-monitoring-provisioner`, `atlas-credential-writer` a `atlas-vpn-profile-writer`; vyžaduje quorum unseal shares, použije krátkodobý temporary root iba pre tento reconcile, token nevypíše a po operácii sa ho pokúsi vždy revokovať.
 

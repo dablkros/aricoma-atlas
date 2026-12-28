@@ -47,8 +47,13 @@ Podľa dodaných výsledkov CLI má každý príkaz nasledujúci stav. Stav over
 
 Pri novom plnom zbere TMSH filtruje každú zo siedmich kategórií pred prenosom.
 Výraz kontroluje pozíciu závažnosti za časom. Na zariadení bol overený LTM,
-ostatné kategórie používajú rovnaký formát s vlastným názvom. Pri odmietnutí
-filtra sa nezopakuje dotaz bez filtra. Počty v Atlase sa vzťahujú len na
+ostatné kategórie používajú rovnaký formát s vlastným názvom. Ak TMSH výslovne
+odmietne filter, Atlas zopakuje iba príslušnú kategóriu raz bez grep, s rovnakým
+168-hodinovým rozsahom. Uplatní sa rovnaký limit 10 MiB a Atlas vyfiltruje
+úrovne 0–4 pred uložením reportu. Weekly Logs a manifest označia opakovanie
+poľom `filter_fallback`. JSON obsahuje skutočný príkaz druhého pokusu.
+Pri chybe spojenia, oprávnení, dátumu alebo všeobecnej chybe TMSH sa dotaz
+neopakuje. Počty v Atlase sa vzťahujú len na
 prijaté riadky. Staršie reporty používajú pôvodný príkaz bez filtra.
 
 Pri novom plnom zbere Atlas po prijatí a maskovaní CLI uloží iba syslog udalosti

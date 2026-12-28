@@ -173,10 +173,8 @@ hodnoty. Historické hodnoty `Routing table`, `Routing protocol neighbors` a
 `HA status` sa pri migrácii zachovajú prostredníctvom skupiny `operations`.
 Cisco IOS, IOS-XE a CBS majú pre tematické skupiny read-only collectory;
 NX-OS a ASA majú zatiaľ read-only identity collector. Neznámy formát ostáva
-`UNKNOWN`/`UNSUPPORTED`. `firmware_recommendation` a `eol_status` sa
-nevyhodnocujú z CLI; pre podporované Cisco platformy ich poskytujú Cisco
-Software Suggestion API a Cisco EoX API. Nové NetBox UI individuálne voľby
-neponúka.
+`UNKNOWN`/`UNSUPPORTED`. Pre IOS-XE a NX-OS sú odporúčania a dostupné údaje
+EoX súčasťou samostatného výsledku [AFI](afi-lab.md) po ukončení zberu.
 
 FortiOS `firmware_recommendation` oddeľuje dve rôzne tvrdenia. Pole
 `firmware_update_available` opisuje iba aktuálny katalóg dostupný konkrétnemu

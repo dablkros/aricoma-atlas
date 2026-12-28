@@ -765,20 +765,6 @@ class FileRunStore:
                 entries = sections[section] or ("  - bez záznamu",)
                 lines.extend((f"  {section}:", *entries))
 
-            for result in results:
-                if result.check not in {"identity", "full_collection"}:
-                    continue
-                context = getattr(result.values, "context", {})
-                if any(key.startswith("cisco_") for key in context):
-                    lines.append("  Cisco Support:")
-                    for key, label in (
-                        ("status", "Status"), ("pid", "Chassis PID"), ("installed", "Installed"),
-                        ("hardware_eox", "Hardware EoX"), ("software_eox", "Software EoX"),
-                        ("guide", "Lifecycle guide"), ("software_suggestion", "Software Suggestion"),
-                    ):
-                        if value := context.get("cisco_" + key):
-                            lines.append(f"    {label}: {value}")
-
             afi = (run.afi or {}).get("devices", {}).get(str(device_id))
             if afi:
                 lines.append("  Aricoma Firmware Intelligence (AFI):")

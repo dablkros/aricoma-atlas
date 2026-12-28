@@ -115,7 +115,6 @@ const elements = {
   operatorStatus: document.querySelector("#operator-status"),
   operatorResult: document.querySelector("#operator-result"),
   afiTest: document.querySelector("#afi-test"),
-  ciscoTest: document.querySelector("#cisco-test"),
   zabbixSync: document.querySelector("#zabbix-sync"),
   inventoryImportOpen: document.querySelector("#inventory-import-open"),
   inventoryImportDialog: document.querySelector("#inventory-import-dialog"),
@@ -469,24 +468,6 @@ async function testAfiConnection() {
     elements.operatorResult.textContent = error.safeMessage || "AFI connection test failed.";
   } finally {
     elements.afiTest.disabled = false;
-  }
-}
-
-async function testCiscoIntegration() {
-  if (!requireOperatorToken()) return;
-  elements.ciscoTest.disabled = true;
-  try {
-    const result = await apiRequest("/api/integrations/cisco/test", {
-      method: "POST",
-      headers: operatorHeaders(),
-    });
-    elements.operatorResult.textContent = `Cisco APIs: ${titleCase(result.overall)} · OAuth ${titleCase(result.oauth)} · Software ${titleCase(result.software_suggestion)} · EoX ${titleCase(result.eox)}`;
-    toast("Cisco integration test completed.", result.overall === "READY" ? "success" : "warning");
-  } catch (error) {
-    elements.operatorResult.textContent = error.safeMessage || "Cisco integration test failed.";
-    toast(elements.operatorResult.textContent, "error");
-  } finally {
-    elements.ciscoTest.disabled = false;
   }
 }
 
@@ -2922,7 +2903,8 @@ function renderWeeklyLogs(manifest, needle) {
     const policy = document.createElement("p");
     policy.className = "field-help";
     const source = manifest.command_pack === "cisco-nxos-base" ? "NX-OS" : "F5 TMSH";
-    policy.textContent = (manifest.collection_window.severity_filter
+    const retried = manifest.files.some(file => file.filter_fallback);
+    policy.textContent = (manifest.collection_window.severity_filter && !retried
       ? source + " filters levels 0–4 before transfer. Atlas then dropped "
       : "Only levels 0–4 are stored. Dropped ") +
       (total(5) + total(6) + total(7)).toLocaleString() + " lower-priority events and " +
@@ -2954,7 +2936,9 @@ function renderWeeklyLogs(manifest, needle) {
     row.insertCell().textContent = file.log_type;
     const status = error || file.error === "not_executed" ? "Skipped" :
       file.truncated ? "Incomplete" : file.status === "success" ? "Success" : "Failed";
-    row.insertCell().textContent = file.error ? `${status} · ${file.error}` : status;
+    const execution = file.error ? `${status} · ${file.error}` : status;
+    row.insertCell().textContent = file.filter_fallback
+      ? execution + " · F5 rejected grep · Atlas filter" : execution;
     const results = {no_matches: "No matching records", empty_output: "Empty output",
       records_observed: "Records observed", output_received: "Output received",
       filtered_out: "No events at levels 0–4", unclassified: "Unrecognized severity"};
@@ -2992,7 +2976,6 @@ function renderReportCommands() {
     const facts = report.identity || {};
     const uptime = Number.isInteger(facts.uptime_seconds)
       ? formatUptimeSeconds(facts.uptime_seconds) : facts.uptime;
-    const support = report.cisco_support || {};
     const inventory = [];
     const checks = (reportExplorerRun()?.results || []).filter(
       (row) => device.netbox_id && row.device_id === device.netbox_id);
@@ -3024,28 +3007,12 @@ function renderReportCommands() {
       ...(report.outputs?.length ? [["Parser coverage", parserCoverage]] : []),
       ["Collection", report.collection?.status],
       ...inventory,
-      ...[
-        ["Cisco Support", support.status], ["Chassis PID", support.pid],
-        ["Hardware EoX", support.hardware_eox], ["Software EoX", support.software_eox],
-        ["Software Suggestion", support.software_suggestion],
-      ].filter(([, value]) => value),
       ...(report.connection?.transport ? [["Transport", report.connection.transport]] : []),
     ]) {
       const item = document.createElement("div");
       const term = document.createElement("dt");
       const description = document.createElement("dd");
       term.textContent = label; description.textContent = value ?? "Not collected";
-      if (["Hardware EoX", "Software EoX", "Software Suggestion"].includes(label)) {
-        item.className = "report-support-row";
-      }
-      if (label === "Software EoX" && support.guide?.startsWith("https://www.cisco.com/")) {
-        const link = document.createElement("a");
-        link.href = support.guide;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = "NX-OS lifecycle guide";
-        description.append(" · ", link);
-      }
       item.append(term, description); overview.append(item);
     }
     elements.prophylaxisExplorerCommands.append(overview);
@@ -3343,7 +3310,6 @@ elements.operatorToken.addEventListener("input", () => {
   setPill(elements.operatorStatus, "neutral", "Token required");
 });
 elements.afiTest.addEventListener("click", testAfiConnection);
-elements.ciscoTest.addEventListener("click", testCiscoIntegration);
 elements.zabbixSync.addEventListener("click", synchronizeZabbix);
 elements.inventoryStructureOpen.addEventListener("click", openInventoryStructure);
 elements.inventoryStructureClose.addEventListener("click", () => {

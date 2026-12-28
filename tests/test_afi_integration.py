@@ -96,6 +96,7 @@ class Contract(unittest.TestCase):
         self.store = Mock()
         self.requests = []
         self.failure = None
+        self.expected_reader = READ
 
     def serve(self):
         method, path, body, headers = self.conn.return_value.request.call_args.args
@@ -114,11 +115,40 @@ class Contract(unittest.TestCase):
                              "changed": True, "review_needed": False, "first_seen": NOW.isoformat(),
                              "last_seen": payload["observed_at"]})
         self.assertEqual(path, "/api/v1/catalog/lookup")
-        self.assertEqual(headers["Authorization"], "Bearer " + READ)
+        self.assertEqual(headers["Authorization"], "Bearer " + self.expected_reader)
         if self.failure:
             return response({}, self.failure)
         return response(lookup(Firmware(payload["manufacturer"], payload["product"],
                                         payload["platform"], payload["installed"])))
+
+    def test_discovery_only_including_followup_and_writes_disabled(self):
+        from atlas.services.errors import DependencyError
+
+        def secret(path):
+            if path.endswith("/read"):
+                raise DependencyError("secret_not_found")
+            return {"origin": IP, "token": WRITE}
+
+        self.vault.read_secret.side_effect = secret
+        self.reply.side_effect = self.serve
+        self.expected_reader = WRITE
+        status = self.afi.test_access()
+        self.assertEqual((status["read"], status["discovery"]), ("OK", "OK"))
+        self.failure = 404
+        with patch("atlas.services.afi.Timer") as timer:
+            self.afi.process("run", {"1": "NX-OS"}, {"1": (NX, NOW)}, self.store)
+        self.store.get.return_value.afi = self.store.save_afi.call_args.args[1]
+        self.failure = None
+        self.afi.followup(*timer.call_args.kwargs["args"])
+        row = self.store.save_afi.call_args.args[1]["devices"]["1"]
+        self.assertEqual(row["followup"]["status"], "OK")
+        self.assertEqual(row["discovery"], "OK")
+        self.afi.discovery = False
+        self.afi.process("run", {"1": "NX-OS"}, {"1": (NX, NOW)}, self.store)
+        row = self.store.save_afi.call_args.args[1]["devices"]["1"]
+        self.assertEqual(row["lookup"]["status"], "OK")
+        self.assertEqual(row["discovery"], "OFF")
+        self.assertEqual(sum(p.endswith("/observations") for p, _ in self.requests), 1)
 
     def test_scopes_and_disabled(self):
         disabled = AfiService(Settings(_env_file=None), self.vault)
@@ -408,15 +438,8 @@ class Runs(unittest.TestCase):
         self.conn.assert_not_called()
         self.vault.read_secret.assert_not_called()
 
-    def test_partial_run_keeps_valid_peer_and_cisco(self):
-        from atlas.integrations.cisco_support import CiscoEoxResult, CiscoSoftwareSuggestion
+    def test_partial_run_keeps_valid_peer_and_afi_eox(self):
         self.device(NX)
-        support = self.service.cisco_support = Mock()
-        support.hardware_eox_by_pid.return_value = CiscoEoxResult(())
-        support.software_eox.return_value = CiscoEoxResult(())
-        support.software_suggestions.return_value = (
-            CiscoSoftwareSuggestion(NX.model, "NX-OS", "10.5(6)", "10.5(6)", None, None, True),
-        )
         invalid = fixtures.device(2, 9)
         invalid["custom_fields"]["credential_profile"] = ""
         self.netbox.get_prophylaxis_devices.return_value.append(invalid)
@@ -427,9 +450,8 @@ class Runs(unittest.TestCase):
         self.assertEqual(saved.afi["devices"]["1"]["lookup"]["status"], "OK")
         self.assertIn("reason", saved.afi["devices"]["2"])
         self.assertEqual(sum(path.endswith("/observations") for path, _ in self.requests), 1)
-        support.software_suggestions.assert_called_once_with(NX.model, NX.installed)
         txt = Path(saved.report_path).read_text()
-        self.assertIn("10.5(6)", txt)
+        self.assertNotIn("Cisco Support", txt)
         self.assertIn("cisco-eox", txt)
 
     def test_background_worker_cannot_block_run_or_change_history(self):

@@ -4,8 +4,7 @@ from datetime import datetime
 import re
 
 from atlas.prophylaxis.afi import AfiError, Firmware
-from atlas.prophylaxis.cisco_report import verified_pid
-from atlas.prophylaxis.inventory import cisco_chassis, hostname_matches, raw_identity
+from atlas.prophylaxis.inventory import cisco_chassis, hostname_matches, model_matches, raw_identity
 from atlas.prophylaxis.models import EvaluationOutcome
 from atlas.prophylaxis.overview import overview
 from atlas.prophylaxis.run_models import utc_now
@@ -17,6 +16,24 @@ PLATFORMS = {"cisco-ios-xe": "IOS-XE", "cisco-nxos": "NX-OS", "f5-big-ip-tmos": 
 def require(ok, code="IDENTITY_UNVERIFIED"):
     if not ok:
         raise AfiError(code)
+
+
+def verified_pid(report, device):
+    inventory = report["outputs"].get("show inventory", {})
+    if inventory.get("status") != "success" or inventory.get("truncated"):
+        return None
+    pid, serial = cisco_chassis(inventory.get("stdout") or "")
+    if not pid or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", pid):
+        return None
+    pid = pid.upper()
+    expected = str(device.get("serial") or "").strip().upper()
+    if expected and expected != (serial or "").upper():
+        return None
+    kind = device.get("device_type")
+    if not isinstance(kind, dict):
+        return None
+    model = str(kind.get("part_number") or kind.get("model") or "").strip().upper()
+    return pid if model_matches(report["device"]["platform"], pid, model) else None
 
 
 def cisco(platform, pid, version, text):

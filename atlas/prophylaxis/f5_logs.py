@@ -50,10 +50,12 @@ def collection_window(netbox, device, started_at):
 def planned_logs(window):
     if window.get("range"):
         commands = log_commands(window["range"])
-        if window.get("severity_filter"):
-            return commands
-        # Older reports are indexed by their original range-only commands.
-        return tuple(command.partition(" | ")[0] for command in commands)
+        # Only the rejected categories and historical reports use range-only commands.
+        return tuple(
+            command if window.get("severity_filter") and not window.get(f"fallback_{kind}")
+            else command.partition(" | ")[0]
+            for kind, command in zip(LOG_TYPES, commands, strict=True)
+        )
     # These are labels for skipped results only. Never pass them to SSH.
     return tuple(f"show sys log {kind}" for kind in LOG_TYPES)
 
@@ -96,7 +98,7 @@ def log_observation(item):
 
 def build_manifest(report, exported):
     window = report["f5_window"]
-    metadata = {k: v for k, v in window.items() if k != "range"}
+    metadata = {k: v for k, v in window.items() if k != "range" and not k.startswith("fallback_")}
     files = []
     results = {item["command"]: item for item in exported["collection_output"]}
     for kind, command in zip(LOG_TYPES, planned_logs(window), strict=True):
@@ -104,6 +106,7 @@ def build_manifest(report, exported):
         content = item["raw_cli"]
         files.append({
             "command": command if window.get("range") else None,
+            **({"filter_fallback": window[f"fallback_{kind}"]} if window.get(f"fallback_{kind}") else {}),
             **log_observation(item),
             **severity_metadata(report, command, content),
             "log_type": kind, "filename": f"{kind}.log" if content is not None else None,

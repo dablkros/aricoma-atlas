@@ -79,6 +79,30 @@ class AfiService:
         client.health()
         return client
 
+    def _credentials(self, client, *, include_writer):
+        """Prefer a dedicated reader. Discovery clients also have catalog access."""
+        reader = writer = None
+        read_status = "OK"
+        write_status = "OFF"
+        try:
+            reader = client.credential(self.vault, "read")
+        except AfiError as exc:
+            read_status = str(exc)
+        fallback = read_status in {"SECRET_NOT_FOUND", "HTTP_401"}
+        if include_writer or fallback:
+            try:
+                token = client.credential(self.vault, "discovery")
+                if include_writer:
+                    writer, write_status = token, "OK"
+                if fallback:
+                    reader, read_status = token, "OK"
+            except AfiError as exc:
+                if include_writer:
+                    write_status = str(exc)
+                if fallback and str(exc) != "SECRET_NOT_FOUND":
+                    read_status = str(exc)
+        return reader, writer, read_status, write_status
+
     def test_access(self):
         result = {"enabled": self.enabled, "discovery_enabled": self.discovery,
                   "health": "NOT_TESTED", "read": "NOT_TESTED", "discovery": "NOT_TESTED"}
@@ -90,12 +114,9 @@ class AfiService:
         except AfiError as exc:
             result["health"] = str(exc)
             return result
-        for role in ("read", "discovery") if self.discovery else ("read",):
-            try:
-                client.credential(self.vault, role)
-                result[role] = "OK"
-            except AfiError as exc:
-                result[role] = str(exc)
+        _, _, result["read"], result["discovery"] = self._credentials(
+            client, include_writer=self.discovery
+        )
         return result
 
     def submit(self, run, observations, store):
@@ -129,14 +150,11 @@ class AfiService:
             retry = {}
             if groups:
                 client = self.connect()
-                reader = client.credential(self.vault, "read")
-                writer, discovery = None, "OFF"
-                if self.discovery:
-                    try:
-                        writer = client.credential(self.vault, "discovery")
-                        discovery = "OK"
-                    except AfiError as exc:
-                        discovery = str(exc)
+                reader, writer, read_status, discovery = self._credentials(
+                    client, include_writer=self.discovery
+                )
+                if reader is None:
+                    raise AfiError(read_status)
                 for key, samples in groups.items():
                     times = [stamp for _, stamp in samples]
                     result = self.evaluate(client, reader, writer, discovery, key, times)
@@ -228,7 +246,9 @@ class AfiService:
             return  # run pruned
         try:
             client = self.connect()
-            reader = client.credential(self.vault, "read")
+            reader, _, read_status, _ = self._credentials(client, include_writer=False)
+            if reader is None:
+                raise AfiError(read_status)
             for key, devices in retry.items():
                 row = rows[devices[0]]
                 records = row["registrations"]
