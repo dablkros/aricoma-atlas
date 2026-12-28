@@ -117,6 +117,31 @@ for row in afi.get("devices", {}).values():
 PY
 ```
 
+## Hodnotenie firmvéru od AFI 0.7.0
+
+Atlas používa existujúci `POST /api/v1/catalog/lookup`. Verzie vyhodnocuje AFI
+nad uloženým katalógom. Atlas nespúšťa synchronizáciu ani aktualizáciu zariadenia.
+Tokeny a oprávnenia ostávajú rovnaké. Staré odpovede bez `evaluation` sa
+zobrazia bez štítku hodnotenia.
+
+V **Browse reports → Overview → Aricoma Firmware Intelligence** porovnaj
+**Installed** s CLI a **Installed (normalized)** s hodnotou z AFI.
+Napríklad presná zhoda pre `10.4(5)` a `NXOS-10.4(5)` môže byť záporná,
+pričom AFI po normalizácii potvrdí odporúčanú verziu. Prípona buildu je významná.
+**Latest in train** patrí k vetve zariadenia. **Latest known (all trains)**
+uvádza globálnu verziu podľa **Basis / coverage**.
+
+| Hodnotenie AFI | Interpretácia |
+| --- | --- |
+| `RECOMMENDED` | Zhoda s odporúčaním má prednosť aj pri novšom vydaní. |
+| `UP_TO_DATE` | Najnovšia známa verzia v aktuálnej vetve. Zhoda s odporúčaním sa uvádza zvlášť. |
+| `UPDATE_AVAILABLE` | Existuje vyššia porovnateľná verzia v rovnakej vetve. Cestu aktualizácie treba overiť. |
+| `UNKNOWN` | Pozri **Reason**. Pri `stale_inventory` sú verzie iba informatívne. |
+
+Úspešný lookup môže vrátiť `UNKNOWN`. Iba `NO_DATA` plánuje ďalšie čítanie
+po 15 minútach. Report ponechá obe hodnotenia aj časy v samostatných sekciách
+`lookup` a `followup`. Hodnotenie nemení výsledok profylaxie.
+
 ## Syntetický smoke test z backendu Atlasu
 
 Použi pôvodný súbor `scripts/atlas_afi_smoke.py` z repozitára

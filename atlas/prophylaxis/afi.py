@@ -1,4 +1,4 @@
-"""AFI 0.6.0 HTTPS boundary. Only model-level evidence crosses this boundary."""
+"""AFI HTTPS boundary. Only model-level evidence crosses this boundary."""
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -97,6 +97,23 @@ class Evidence(BaseModel):
     details: dict = Field(default_factory=dict)
 
 
+class FirmwareEvaluation(BaseModel):
+    """AFI compares normalized versions. Lookup still checks the exact CLI text."""
+
+    status: Literal["RECOMMENDED", "UP_TO_DATE", "UPDATE_AVAILABLE", "UNKNOWN"]
+    reason: Label
+    compatibility: Literal["CONFIRMED", "UNKNOWN"]
+    normalized_installed: Label | None = None
+    train: Label | None = None
+    latest_known: Label | None = None
+    latest_in_train: Label | None = None
+    vendor_suggested: list[Label]
+    suggested_in_train: list[Label]
+    recommended: Label | None = None
+    recommendation_source: Label | None = None
+    matches_recommendation: StrictBool | None = None
+
+
 class Lookup(BaseModel):
     model: Model
     platform: Label
@@ -105,6 +122,7 @@ class Lookup(BaseModel):
     release_inventory: Inventory
     recommendations: dict[Literal["vendor", "aricoma"], Recommendation]
     observations: list[Evidence]
+    evaluation: FirmwareEvaluation | None = None
 
 
 def retry_delay(value, attempt):
@@ -242,6 +260,8 @@ class AfiClient:
                 if dates:
                     item.setdefault("milestones", []).append(dates)
         snapshot = result.model_dump(mode="json", exclude={"observations"})
+        if result.evaluation is None:
+            snapshot.pop("evaluation")
         snapshot["observations"] = list(sources.values())
         if token in json.dumps(snapshot):
             raise AfiError("INVALID_RESPONSE")

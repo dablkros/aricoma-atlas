@@ -14,6 +14,30 @@ from atlas.prophylaxis.run_models import utc_now
 logger = logging.getLogger(__name__)
 
 
+def evaluation_fields(evaluation):
+    match = evaluation["matches_recommendation"]
+    fields = {
+        "Firmware assessment": evaluation["status"],
+        "Reason": evaluation["reason"],
+    }
+    if evaluation["reason"] == "stale_inventory":
+        fields["Inventory warning"] = "Stale catalog. Versions are for information only."
+    elif evaluation["status"] == "UPDATE_AVAILABLE":
+        fields["Upgrade path"] = "Verify the upgrade path before updating."
+    fields.update({
+        "Installed (normalized)": evaluation["normalized_installed"] or "Unknown",
+        "Compatibility (normalized)": evaluation["compatibility"],
+        "Installed train": evaluation["train"] or "Unknown",
+        "Latest in train": evaluation["latest_in_train"] or "Unknown",
+        "Recommended in train": evaluation["recommended"] or "Unknown",
+        "Recommendation source": evaluation["recommendation_source"] or "Unknown",
+        "Recommendation match (normalized)": "Unknown" if match is None else "Yes" if match else "No",
+        "Suggested in train": ", ".join(evaluation["suggested_in_train"]) or "Unknown",
+        "Vendor suggestions (all trains)": ", ".join(evaluation["vendor_suggested"]) or "Unknown",
+    })
+    return fields
+
+
 def describe(row):
     """One safe display projection shared by the report explorer and TXT."""
     fields = {"Platform": row["platform"]}
@@ -42,9 +66,14 @@ def describe(row):
             continue
         data = entry["data"]
         inv = data["release_inventory"]
+        evaluation = data.get("evaluation")
+        if evaluation:
+            fields.update({prefix + key: value for key, value in evaluation_fields(evaluation).items()})
         fields[prefix + "AFI model ID"] = str(data["model"]["id"])
-        fields[prefix + "Installed compatibility"] = data["installed_compatibility"]
-        fields[prefix + "Latest known"] = inv["latest_known"] or "Unknown"
+        exact = "Installed compatibility (exact)" if evaluation else "Installed compatibility"
+        fields[prefix + exact] = data["installed_compatibility"]
+        latest = "Latest known (all trains)" if evaluation else "Latest known"
+        fields[prefix + latest] = inv["latest_known"] or "Unknown"
         fields[prefix + "Basis / coverage"] = f"{inv['basis'] or 'Unknown'} / {inv['coverage']}"
         if row["platform"] == "BIG-IP":
             fields[prefix + "BIG-IP"] = "Tenant publications do not confirm pairing or recommend an upgrade."
@@ -54,7 +83,8 @@ def describe(row):
             rec = data["recommendations"].get(kind)
             fields[prefix + kind.title() + " recommendation"] = (
                 ("Historical only · " if rec["historical_only"] else "")
-                + f"{rec['version']} · {rec['source']} · matches {rec['matches']}"
+                + f"{rec['version']} · {rec['source']} · "
+                + ("exact " if evaluation else "") + f"matches {rec['matches']}"
                 + f" · historical_only {rec['historical_only']}" if rec else "Unknown")
         for evidence in data["observations"]:
             fields[prefix + evidence["source"]] = (

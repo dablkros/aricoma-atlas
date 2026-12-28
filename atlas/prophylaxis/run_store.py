@@ -469,6 +469,10 @@ class FileRunStore:
 
         def compact(value):
             if isinstance(value, dict):
+                # AFI requires both suggestion arrays even when empty. Null
+                # matches distinguish an unknown recommendation from a mismatch.
+                if "vendor_suggested" in value and "suggested_in_train" in value:
+                    return value
                 return {
                     key: clean
                     for key, item in value.items()

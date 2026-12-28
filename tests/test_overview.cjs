@@ -28,6 +28,21 @@ const context = {
   reportExplorerRun: () => run, titleCase: value => value,
   formatUptimeSeconds: value => value + " s", toast: assert.fail,
 };
+vm.runInNewContext(app.slice(app.indexOf("function afiSection("),
+  app.indexOf("function renderProphylaxisRun(")), context);
+{
+  const row = {lookup: {data: {evaluation: {status: "UNKNOWN"}}},
+    display: {"Inventory warning": "Stale catalog", "Reason": "stale_inventory"}};
+  const afi = {status: "DONE", devices: {1: row}};
+  const section = context.afiSection(afi, 1);
+  assert.equal(section.children[0].children[1].textContent, "UNKNOWN");
+  assert.equal(section.children[1].children[1].className, "afi-warning");
+  row.followup = {data: {evaluation: {status: "UPDATE_AVAILABLE"}}};
+  assert.equal(context.afiSection(afi, 1).children[0].children[1].textContent, "UPDATE AVAILABLE");
+  delete row.followup;
+  delete row.lookup.data.evaluation;
+  assert.equal(context.afiSection(afi, 1).children[0].children.length, 0);
+}
 vm.runInNewContext(app.slice(app.indexOf("function renderReportCommands("),
   app.indexOf("async function openReportExplorer(")), context);
 function overview() {

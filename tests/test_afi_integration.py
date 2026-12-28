@@ -1,4 +1,4 @@
-"""Offline AFI 0.6 contract and Atlas run acceptance. No live credentials."""
+"""Offline AFI 0.6 and 0.7 contract and Atlas run acceptance. No live credentials."""
 
 from uuid import UUID
 from datetime import datetime, timedelta, timezone
@@ -18,7 +18,7 @@ from atlas.prophylaxis.afi import AfiClient, AfiError, Firmware
 from atlas.prophylaxis.afi_evidence import project_raw, project_standard
 from atlas.prophylaxis.cisco_raw import cisco_raw_commands
 from atlas.prophylaxis.models import RawCollectorResult
-from atlas.services.afi import AfiService
+from atlas.services.afi import AfiService, describe
 from automation.library.atlas_f5_tmsh import IDENTITY
 from scripts import afi_cli, deploy_backend
 import test_backend_runtime
@@ -72,6 +72,11 @@ def lookup(key):
                           "stale": True, "details": {"LastDateOfSupport": "2027-01-03", "other": "PRIVATE"}}]
                         if key.manufacturer == "Cisco" else [],
     }
+
+
+def evaluation(status="UNKNOWN", reason="version_not_confirmed", **fields):
+    return {"status": status, "reason": reason, "compatibility": "UNKNOWN",
+            "vendor_suggested": [], "suggested_in_train": [], **fields}
 
 
 def response(data, status=200):
@@ -149,6 +154,63 @@ class Contract(unittest.TestCase):
         self.assertEqual(row["lookup"]["status"], "OK")
         self.assertEqual(row["discovery"], "OFF")
         self.assertEqual(sum(p.endswith("/observations") for p, _ in self.requests), 1)
+
+    def test_normalized_matches_preserve_exact_results(self):
+        for key, prefix in ((NX, "NXOS-"), (NX, "NX-OS-"), (IOS, "IOSXE-"), (IOS, "IOS-XE-")):
+            with self.subTest(prefix=prefix):
+                version = prefix + key.installed
+                data = lookup(key)
+                data["installed_compatibility"] = "UNKNOWN"
+                data["recommendations"]["vendor"].update(version=version, matches=False, historical_only=False)
+                data["evaluation"] = evaluation(
+                    "RECOMMENDED", "matches_recommendation", compatibility="CONFIRMED",
+                    normalized_installed=key.installed, recommended=version,
+                    recommendation_source="vendor", matches_recommendation=True,
+                    vendor_suggested=[version], suggested_in_train=[version])
+                self.reply.return_value = response(data)
+                result = self.api.lookup(READ, key)
+                self.assertEqual(result["installed"], key.installed)
+                self.assertEqual(result["installed_compatibility"], "UNKNOWN")
+                self.assertFalse(result["recommendations"]["vendor"]["matches"])
+                self.assertTrue(result["evaluation"]["matches_recommendation"])
+                self.assertEqual(result["evaluation"]["normalized_installed"], key.installed)
+                data["installed"] = version
+                self.reply.return_value = response(data)
+                with self.assertRaisesRegex(AfiError, "IDENTITY_MISMATCH"):
+                    self.api.lookup(READ, key)
+
+    def test_evaluation_validation_and_legacy_lookup(self):
+        self.reply.return_value = response(lookup(NX))
+        self.assertNotIn("evaluation", self.api.lookup(READ, NX))
+        valid = evaluation()
+        invalid = [{k: v for k, v in valid.items() if k != missing} for missing in valid]
+        invalid.extend([evaluation(matches_recommendation=1), evaluation(matches_recommendation="true"),
+                        evaluation(status="UNSUPPORTED"), evaluation(vendor_suggested="10.4(6)")])
+        for obj in invalid:
+            with self.subTest(obj=obj):
+                self.reply.return_value = response({**lookup(NX), "evaluation": obj})
+                with self.assertRaisesRegex(AfiError, "INVALID_RESPONSE"):
+                    self.api.lookup(READ, NX)
+
+    def test_unknown_is_a_valid_assessment_and_preserves_reason(self):
+        for reason in ("missing_installed", "version_not_confirmed", "order_unknown", "stale_inventory",
+                       "multiple_suggestions", "unverified_pairing", "no_train_evidence"):
+            with self.subTest(reason=reason):
+                key = BIG if reason == "unverified_pairing" else NX
+                suggestions = ["10.3(5)", "10.3(6)"] if reason == "multiple_suggestions" else []
+                data = lookup(key)
+                data["evaluation"] = evaluation(reason=reason, suggested_in_train=suggestions,
+                                                vendor_suggested=suggestions)
+                self.reply.return_value = response(data)
+                entry = self.afi.read(self.api, READ, key, None)
+                self.assertEqual(entry["status"], "OK")
+                fields = describe(dict(platform=key.platform, model=key.model, installed=key.installed,
+                                       measured=NOW.isoformat(), discovery="OFF", lookup=entry))
+                self.assertEqual(fields["Firmware assessment"], "UNKNOWN")
+                self.assertEqual(fields["Reason"], reason)
+                self.assertEqual(fields["Recommended in train"], "Unknown")
+                self.assertIn("Historical only", fields["Vendor recommendation"])
+                self.assertEqual("Inventory warning" in fields, reason == "stale_inventory")
 
     def test_scopes_and_disabled(self):
         disabled = AfiService(Settings(_env_file=None), self.vault)
@@ -377,6 +439,64 @@ class Runs(unittest.TestCase):
         result = self.client.post(url, headers=self.headers)
         self.assertEqual(result.json()["read"], "OK")
         self.assertNotIn(READ, result.text)
+
+    def test_evaluation_saved_and_reopened_with_separate_followup(self):
+        self.device(NX)
+        first = lookup(NX)
+        first["release_inventory"]["trains"] = []
+        first["evaluation"] = evaluation(reason="no_train_evidence")
+        later = lookup(NX)
+        later["release_inventory"]["latest_known"] = "10.6(2)"
+        later["evaluation"] = evaluation(
+            "RECOMMENDED", "matches_recommendation", compatibility="CONFIRMED",
+            train="10.3", normalized_installed=NX.installed, latest_in_train="10.3(6)",
+            latest_known="10.6(2)", recommended=NX.installed, recommendation_source="aricoma",
+            matches_recommendation=True, vendor_suggested=["10.6(2)"])
+        with patch(__name__ + ".lookup", side_effect=[first, later]), patch("atlas.services.afi.Timer") as timer:
+            run = self.launch("tenants/9/runs")
+            self.afi.pool.shutdown()
+            timer.assert_called_once()
+            self.assertEqual(timer.call_args.args[0], 900)
+            self.afi.followup(*timer.call_args.kwargs["args"])
+        root = Path(run["report_path"]).parent
+        before = self.conn.call_count
+        saved = self.client.get(f"/api/prophylaxis/runs/{run['run_id']}", headers=self.headers).json()
+        self.assertEqual(saved["status"], "COMPLETED")
+        row = saved["afi"]["devices"]["1"]
+        self.assertEqual(row["lookup"]["status"], "NO_DATA")
+        self.assertEqual(row["lookup"]["data"]["evaluation"]["status"], "UNKNOWN")
+        self.assertEqual(row["followup"]["status"], "OK")
+        for key in ("lookup", "followup"):
+            self.assertTrue(datetime.fromisoformat(row[key]["at"]).tzinfo)
+            report = json.loads((root / "report-data.json").read_text())
+            self.assertEqual(report["devices"][0]["afi"][key]["data"]["evaluation"],
+                             row[key]["data"]["evaluation"])
+        fields = row["display"]
+        self.assertEqual(fields["Follow-up · Firmware assessment"], "RECOMMENDED")
+        self.assertEqual(fields["Follow-up · Latest in train"], "10.3(6)")
+        self.assertEqual(fields["Follow-up · Latest known (all trains)"], "10.6(2)")
+        self.assertEqual(fields["Follow-up · Recommendation source"], "aricoma")
+        txt = (root / "report.txt").read_text()
+        for value in ("no_train_evidence", "RECOMMENDED", "10.3(6)", "10.6(2)", "aricoma"):
+            self.assertIn(value, txt)
+        self.assertEqual(self.conn.call_count, before)
+
+    def test_train_status_is_independent_of_global_latest(self):
+        for status, reason, latest in (("UP_TO_DATE", "latest_in_train", HOST.installed),
+                                       ("UPDATE_AVAILABLE", "newer_in_train", "1.8.5")):
+            data = lookup(HOST)
+            data["release_inventory"]["latest_known"] = "1.9.0"
+            data["evaluation"] = evaluation(status, reason, compatibility="CONFIRMED", train="1.8",
+                                            latest_known="1.9.0", latest_in_train=latest,
+                                            matches_recommendation=False)
+            self.reply.side_effect = [response(data)]
+            entry = self.afi.read(self.api, READ, HOST, None)
+            fields = describe(dict(platform=HOST.platform, model=HOST.model, installed=HOST.installed,
+                                   measured=NOW.isoformat(), discovery="OFF", lookup=entry))
+            self.assertEqual(fields["Firmware assessment"], status)
+            self.assertEqual(fields["Recommendation match (normalized)"], "No")
+            self.assertEqual(fields["Latest in train"], latest)
+            self.assertEqual(fields["Latest known (all trains)"], "1.9.0")
 
     def test_saved_enrichment_and_raw_separation(self):
         for key in (IOS, NX, BIG):

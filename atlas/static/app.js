@@ -2351,15 +2351,26 @@ function afiSection(afi, id) {
   const section = document.createElement("details");
   const heading = document.createElement("summary");
   heading.textContent = "Aricoma Firmware Intelligence (AFI)";
+  const row = afi.devices?.[id];
+  const assessment = (row?.followup || row?.lookup)?.data?.evaluation;
+  if (assessment) {
+    const badge = document.createElement("span");
+    const tone = {RECOMMENDED: "healthy", UP_TO_DATE: "healthy", UPDATE_AVAILABLE: "degraded"};
+    badge.className = "status-pill status-pill-" + (tone[assessment.status] || "neutral");
+    badge.textContent = assessment.status.replaceAll("_", " ");
+    heading.append(" ", badge);
+  }
   const fields = document.createElement("dl");
   fields.className = "result-summary report-device-overview";
-  const values = afi.devices?.[id]?.display || {};
-  for (const [label, value] of Object.entries({Status: afi.reason || afi.status, ...values})) {
+  const values = row?.display || {};
+  const stateLabel = assessment ? "AFI processing" : "Status";
+  for (const [label, value] of Object.entries({[stateLabel]: afi.reason || afi.status, ...values})) {
     const field = document.createElement("div");
     const title = document.createElement("dt");
     const detail = document.createElement("dd");
     title.textContent = label;
     detail.textContent = value;
+    if (label.endsWith("Inventory warning")) field.className = "afi-warning";
     field.append(title, detail);
     fields.append(field);
   }
