@@ -1,4 +1,4 @@
-"""Keep syslog levels 0 through 4 before Atlas publishes weekly logs."""
+"""Keep levels 0 through 4 and selected operational notices before Atlas publishes weekly logs."""
 
 import io
 import re
@@ -6,7 +6,13 @@ import re
 from automation.library.atlas_f5_tmsh import LOG_TYPES, no_matching_logs
 
 
-NXOS_FILTER = ' | include ".*-[0-4]-"'
+NXOS_POLICY = "0-4+nxos-events"
+NXOS_LEGACY_FILTER = ' | include ".*-[0-4]-"'
+NXOS_FILTER = ' | include ".*-[0-4]-|%ETHPORT-5-IF_(UP|DOWN_)|%ETH_PORT_CHANNEL-5-(PORT_|FOP_CHANGED)|%VPC-5-"'
+_NXOS_TRANSITION = re.compile(
+    r"%(?:ETHPORT-5-IF_(?:UP|DOWN_[A-Z0-9_]+)|ETH_PORT_CHANNEL-5-(?:PORT_(?:UP|DOWN|SUSPENDED)|FOP_CHANGED)"
+    r"|VPC-5-[A-Z0-9_]+):$"
+)
 
 
 _NAMES = {
@@ -26,6 +32,15 @@ _NXOS = re.compile(
     r"^[ \t]*(?:(?:\d{4}[ \t]+)?[A-Za-z]{3}[ \t]+\d{1,2}[ \t]+"
     r"\d\d:\d\d:\d\d(?:\.\d+)?[ \t]+(?:[\w.:-]+[ \t]+){0,2})?"
     r"%[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*?-([0-7])-[A-Za-z0-9_-]+:",
+)
+
+
+# Restrict the wider device-side prefilter to operational transitions.
+_TRANSITION = re.compile(
+    r"\b(?:(?:Pool|Node) +\S+(?: +member +\S+)? +(?:monitor +)?status +(up|down)\b"
+    r"|Pool +\S+ +now has available members\b|monitor status changed from (?:up|down) to (?:up|down)\b"
+    r"|(?:failover|configsync|(?:incremental|full) sync)\b.{0,80}\b(?:started|complete|completed|failed|failure|in sync|out of sync)\b"
+    r"|(?:going|entering|becoming|now) +(?:to +)?(?:active|standby)\b)", re.I,
 )
 
 
@@ -54,7 +69,13 @@ def filter_weekly(text: str, *, nxos: bool, limit: int):
                 counts["unclassified"] += 1
             continue
         counts[str(level)] += 1
-        if level <= 4 and not clipped:
+        selected = (not nxos and level == 5 and header.lstrip().startswith(("ltm ", "ltm\t"))
+                    and _TRANSITION.search(header[match.end():]) is not None)
+        if nxos and level == 5:
+            selected = _NXOS_TRANSITION.search(match[0]) is not None
+        if selected:
+            counts["selected_notice"] = counts.get("selected_notice", 0) + 1
+        if (level <= 4 or selected) and not clipped:
             remaining -= len(line.encode("utf-8"))
             if remaining < 0:
                 clipped = True

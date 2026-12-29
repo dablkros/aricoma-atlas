@@ -37,11 +37,18 @@ keeps host-key validation and existing legacy algorithm compatibility, handles
 bounded command timeouts and common pagination prompts, and executes only its
 fixed allow-list. Check Point never falls back to Telnet.
 
-Clish, Expert, and gClish are distinct contexts. The current offline foundation
-supports Clish and an explicit password-protected transition to Expert. gClish
-commands retain the explicit `gaia_gclish` context and are rejected until a
-release-specific entry method is verified on an authorized test system. The
-member profile selects no commands and cannot initiate member-level SSH.
+SMS accepts a Clish login with an optional transition to Expert, or a direct
+Expert login with a recognized `[Expert@...]#` style prompt. In Expert, Atlas
+wraps allow-listed Clish commands in `clish -c "..."` and keeps the original
+command name in reports. This includes `netstat -ni` and `cpinfo -y all`.
+
+Use the Security Group management IP for `checkpoint-security-group`.
+Atlas accepts a direct `[Global] hostname>` prompt or invokes `gclish` from
+a recognized Expert prompt. No group command is sent to ordinary Clish.
+Group asset output stays raw and group collection skips inventory reconciliation.
+Physical members do not initiate SSH. Check Point R81.20 references for
+[global commands](https://sc1.checkpoint.com/documents/R81.20/WebAdminGuides/EN/CP_R81.20_Maestro_AdminGuide/Content/Topics-Maestro-AG/Global-Commands.htm)
+and [asg stat](https://sc1.checkpoint.com/documents/R81.20/WebAdminGuides/EN/CP_R81.20_Maestro_AdminGuide/Content/Topics-Maestro-AG/Showing-Hardware-State-asg_stat.htm).
 
 ## Registry and parsers
 
@@ -78,12 +85,14 @@ and is loaded only through the authenticated protected-report endpoint.
 - Identity fixtures are verified offline for Maestro Orchestrator 140 / MSN2410
   with Gaia R81.20 build 634.
 - SMS, Orchestrator, Security Group, member, and gateway profiles are distinct.
-- Identity/full command counts are: SMS 5/25, Orchestrator 5/17, Security Group
-  5/19, Gateway 5/18, and Security Group Member 0/0.
+- Identity/full command counts are: SMS 5/27, Orchestrator 5/19, Security Group
+  5/21, Gateway 5/18, and Security Group Member 0/0.
 - Command availability outside the supplied fixtures is not device-verified.
-- Security Group gClish and optional member-level SSH are not enabled; they
-  fail safely instead of falling back to appliance Clish.
-- HCP full-report collection is not enabled in normal collections.
+- Direct Expert and gClish prompt handling has only been simulated.
+- SMS full collection includes the last HCP report listing and
+  `hcp --show-last-full`. Both are sensitive raw outputs subject to report limits.
+- Full collections retain hostname, NTP and system environment checks.
+  Security Group also retains `asg stat` in gClish.
 - Log lines are preserved as raw data; seven-day completeness is not claimed.
 - No automatic NetBox relationship or topology reconciliation is performed.
 

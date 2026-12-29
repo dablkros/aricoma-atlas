@@ -171,13 +171,13 @@ commands:
     verification: {documentation: unverified}
     execution: {timeout_seconds: 30, sensitivity: normal}
   - id: checkpoint_virtual_systems
-    profiles: [checkpoint-sms, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
+    profiles: [checkpoint-sms, checkpoint-orchestrator, checkpoint-security-group, checkpoint-security-group-member, checkpoint-gateway]
     shell: gaia_clish
     command: show virtual-system all
     category: virtual_systems
     priority: 140
     modes: [full_collection]
-    scopes: [sms, security_group, security_group_member, gateway]
+    scopes: [sms, orchestrator, security_group, security_group_member, gateway]
     parser: {engine: ntc_textfsm, platform: checkpoint_gaia, template: checkpoint_gaia_show_virtual-system_all.textfsm, output_fields: [instance_id, instance_name]}
     verification: {documentation: unverified}
     execution: {timeout_seconds: 60, sensitivity: normal}
@@ -227,10 +227,10 @@ commands:
     execution: {timeout_seconds: 60, sensitivity: normal}
   - id: checkpoint_netstat
     profiles: [checkpoint-sms]
-    shell: expert
+    shell: gaia_clish
     command: netstat -ni
     category: interfaces
-    priority: 205
+    priority: 170
     modes: [full_collection]
     scopes: [sms]
     parser: {engine: none}
@@ -238,10 +238,10 @@ commands:
     execution: {timeout_seconds: 60, sensitivity: normal}
   - id: checkpoint_cpinfo
     profiles: [checkpoint-sms]
-    shell: expert
+    shell: gaia_clish
     command: cpinfo -y all
     category: management_services
-    priority: 207
+    priority: 180
     modes: [full_collection]
     scopes: [sms]
     parser: {engine: none}
@@ -324,9 +324,53 @@ commands:
     parser: {engine: none}
     verification: {documentation: unverified}
     execution: {timeout_seconds: 120, sensitivity: sensitive}
+  - id: checkpoint_auto_clone
+    profiles: [checkpoint-orchestrator, checkpoint-security-group]
+    shell: gaia_clish
+    command: show smo image auto-clone state
+    category: maestro
+    priority: 115
+    modes: [full_collection]
+    scopes: [orchestrator, security_group]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_power_supply
+    profiles: [checkpoint-security-group]
+    shell: gaia_gclish
+    command: show asset power-supply
+    category: hardware
+    priority: 95
+    modes: [full_collection]
+    scopes: [security_group]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: normal}
+  - id: checkpoint_hcp_files
+    profiles: [checkpoint-sms]
+    shell: expert
+    command: ls -lah /var/log/hcp/last/ | grep hcp_report
+    category: diagnostics
+    priority: 280
+    modes: [full_collection]
+    scopes: [sms]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 60, sensitivity: sensitive}
+  - id: checkpoint_hcp_full
+    profiles: [checkpoint-sms]
+    shell: expert
+    command: hcp --show-last-full
+    category: diagnostics
+    priority: 290
+    modes: [full_collection]
+    scopes: [sms]
+    parser: {engine: none}
+    verification: {documentation: unverified}
+    execution: {timeout_seconds: 300, sensitivity: sensitive}
   - id: checkpoint_asg_stat
     profiles: [checkpoint-security-group]
-    shell: expert
+    shell: gaia_gclish
     command: asg stat
     category: maestro
     priority: 300

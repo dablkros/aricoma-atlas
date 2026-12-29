@@ -2979,7 +2979,7 @@ function renderWeeklyLogs(manifest, needle) {
   panel.append(heading, period, note);
   const filtered = manifest.files.filter(file => file.severity_counts);
   if (filtered.length) {
-    const total = key => filtered.reduce((sum, file) => sum + file.severity_counts[key], 0);
+    const total = key => filtered.reduce((sum, file) => sum + (file.severity_counts[key] || 0), 0);
     const summary = document.createElement("p");
     summary.textContent = ["0 Emergency", "1 Alert", "2 Critical", "3 Error", "4 Warning"]
       .map((label, index) => label + " · " + total(index).toLocaleString()).join("   |   ");
@@ -2987,10 +2987,15 @@ function renderWeeklyLogs(manifest, needle) {
     policy.className = "field-help";
     const source = manifest.command_pack === "cisco-nxos-base" ? "NX-OS" : "F5 TMSH";
     const retried = manifest.files.some(file => file.filter_fallback);
-    policy.textContent = (manifest.collection_window.severity_filter && !retried
+    const selected = total("selected_notice");
+    const ltmEvents = manifest.collection_window.severity_filter === "0-4+ltm-events";
+    const selectedSource = ltmEvents ? "LTM" : manifest.collection_window.severity_filter === "0-4+nxos-events" ? "NX-OS" : "";
+    if (selectedSource) summary.textContent += "   |   5 Selected " + selectedSource + " notices · " + selected.toLocaleString();
+    policy.textContent = (selectedSource ? "Levels 0–4 and selected " + selectedSource + " notices. Dropped "
+      : manifest.collection_window.severity_filter && !retried
       ? source + " filters levels 0–4 before transfer. Atlas then dropped "
       : "Only levels 0–4 are stored. Dropped ") +
-      (total(5) + total(6) + total(7)).toLocaleString() + " lower-priority events and " +
+      (total(5) + total(6) + total(7) - selected).toLocaleString() + " lower-priority events and " +
       total("unclassified").toLocaleString() + " unclassified lines. Counts precede report size limits.";
     panel.append(summary, policy);
   }
@@ -3027,7 +3032,9 @@ function renderWeeklyLogs(manifest, needle) {
       filtered_out: "No events at levels 0–4", unclassified: "Unrecognized severity"};
     const counts = file.severity_counts;
     const matched = counts && [0, 1, 2, 3, 4].reduce((sum, key) => sum + counts[key], 0);
-    const result = matched ? matched.toLocaleString() + " at levels 0–4" : results[file.query_result] || "Unknown";
+    const result = counts?.selected_notice
+      ? matched.toLocaleString() + " at levels 0–4 · " + counts.selected_notice.toLocaleString() + " selected notices"
+      : matched ? matched.toLocaleString() + " at levels 0–4" : results[file.query_result] || "Unknown";
     row.insertCell().textContent = counts?.unclassified
       ? result + " · " + counts.unclassified.toLocaleString() + " unclassified" : result;
     row.insertCell().textContent = file.first_timestamp_in_output
@@ -3045,13 +3052,115 @@ function renderWeeklyLogs(manifest, needle) {
   elements.prophylaxisExplorerCommands.append(panel);
 }
 
+function renderDeviceHealth(data, category, needle) {
+  const panel = document.createElement("section");
+  panel.className = "report-command";
+  const {system, ha, certificates: certs, pools} = data;
+  function note(message) {
+    const p = document.createElement("p");
+    p.className = "field-help";
+    p.textContent = message;
+    panel.append(p);
+  }
+  function cards(values) {
+    const grid = document.createElement("dl");
+    grid.className = "result-summary report-device-overview";
+    for (const [label, value] of Object.entries(values)) {
+      const pair = document.createElement("div");
+      const term = document.createElement("dt");
+      const field = document.createElement("dd");
+      term.textContent = label;
+      field.textContent = value ?? "Unverified";
+      if (value === "Review" || (["Expired", "Due in 90 days", "Possible flapping"].includes(label) && value > 0)) {
+        pair.className = "afi-warning";
+      }
+      pair.append(term, field);
+      grid.append(pair);
+    }
+    panel.append(grid);
+  }
+  function table(rows, total, empty) {
+    const matches = rows.filter(row => !needle || JSON.stringify(row).toLowerCase().includes(needle));
+    if (total > rows.length) note(`Search covers the first ${rows.length} of ${total} results.`);
+    if (matches.length > 200) note(`Showing 200 of ${matches.length} matches. Filter to narrow results.`);
+    if (matches.length) panel.append(structuredTable(matches));
+    else note(rows.length ? "No matching rows." : empty);
+  }
+  if (data.ports && category === "system_health") {
+    cards(system);
+    note("Current values at collection time. Selected stratum and reach come from the peer marked * in show ntp peer-status.");
+    table(data.sensors, data.sensors.length, "No hardware or license details available.");
+  } else if (category === "vpc_health") {
+    cards(data.vpc.summary);
+    table(data.vpc.rows, data.vpc.total, "No vPC states available.");
+  } else if (category === "port_stability") {
+    const p = data.ports;
+    cards({"Log collection": p.status, "Nonzero counters · ports": p.has_counters ? p.counters : null,
+      "Up": p.enabled ? p.up : null, "Down": p.enabled ? p.down : null,
+      "Possible flapping": p.enabled ? p.flapping : null});
+    if (!p.enabled) note("Selected port notices unavailable for this run. Transition counts are unverified.");
+    if (p.status !== "success" || p.limited) note("Partial data. Counts may be incomplete.");
+    note("Counters are cumulative. Up and down count ETHPORT messages. Review indicates at least two of each. Port-channel membership changes are counted separately.");
+    const rows = p.rows.map(r => ({port: r.port, status: r.status, bundle: r.bundle, counters: r.counters,
+      up: r.up, down: r.down, repeated: r.repeated ? "Review" : null,
+      membership: r.joined || r.left ? `Joined ${r.joined || 0} · Left ${r.left || 0}` : null,
+      suspended: r.suspended, first_port_changed: r.first_port_changed, first: r.first, last: r.last}));
+    table(rows, p.total, "No interface data available.");
+  } else if (data.ports && category === "weekly_logs") {
+    note("Stored log lines grouped by facility, level and event code. First and last follow file order.");
+    if (data.ports.limited || data.ports.status !== "success") note("Group counts may be incomplete.");
+    table(data.ports.groups, data.ports.group_count, "No event groups observed.");
+  } else if (category === "system_health") {
+    cards(system);
+    note("Current CPU and memory values at collection time. Configured NTP servers do not confirm synchronization. Uptime and filesystem usage require direct measurements.");
+  } else if (category === "ha_status") {
+    const {groups, total, ...fields} = ha;
+    cards({...fields, "Sync completion messages": pools.events_enabled && pools.ltm_status === "success" ? pools.syncs : null});
+    note("Role and ConfigSync at collection time. Traffic groups with a reported device state are listed below.");
+    table(groups, total, "No traffic group states available.");
+  } else if (category === "certificates") {
+    cards({"Certificate objects": certs.total || null, "Expired": certs.total ? certs.expired : null,
+      "Due in 90 days": certs.total ? certs.due : null, "Unknown expiry": certs.total ? certs.unknown : null});
+    if (data.ports) note("Expiry at collection time in UTC, from show crypto ca certificates. Live bindings are unverified.");
+    else note("Expiry is evaluated at collection time in UTC. Bundles show the object expiry. Individual chains and live bindings are unverified.");
+    table(certs.rows, certs.total, "No complete certificate inventory available.");
+  } else if (category === "pool_stability") {
+    const enabled = pools.events_enabled && ["success", "truncated"].includes(pools.ltm_status);
+    cards({"LTM collection": pools.ltm_status, "Down": enabled ? pools.down : null,
+      "Up": enabled ? pools.up : null, "No members": ["success", "truncated"].includes(pools.ltm_status) ? pools.empty : null,
+      "Restored": enabled ? pools.restored : null, "Possible flapping": enabled ? pools.flapping : null});
+    if (!pools.events_enabled) note("This run predates selected LTM notices. Transitions may be missing.");
+    if (pools.ltm_status !== "success" || pools.limited) note("Incomplete data. Totals may be lower than actual counts.");
+    note("Counts are log messages. Multiple TMM processes may report the same event. Repeated means at least two up and two down messages for the same target. Times use device log labels.");
+    table(pools.rows.map(row => ({...row, member: row.member || "Pool",
+      up: enabled ? row.up : null, down: enabled ? row.down : null, restored: enabled ? row.restored : null,
+      repeated: enabled ? (row.repeated ? "Review" : "—") : "Unverified"})), pools.total, "No matching pool events observed.");
+  } else if (category === "weekly_logs") {
+    note(`Repeated messages · ${pools.duplicate_groups} groups across ${pools.observed} stored records. Grouped by log, severity and identical masked message. Times use device log labels.`);
+    if (pools.limited) note("Aggregation limit reached. Counts are partial.");
+    table(pools.duplicates, pools.duplicate_groups, "No repeated messages observed.");
+  }
+  elements.prophylaxisExplorerCommands.append(panel);
+}
+
 function renderReportCommands() {
   const report = state.prophylaxisExplorerDevice;
   elements.prophylaxisExplorerCommands.replaceChildren();
   if (!report) return;
   const category = state.prophylaxisExplorerCategory;
   const needle = elements.prophylaxisExplorerFilter.value.trim().toLowerCase();
-  if (category === "weekly_logs") return renderWeeklyLogs(report.weekly_logs, needle);
+  if (category === "weekly_logs") {
+    renderWeeklyLogs(report.weekly_logs, needle);
+    const data = report.f5_health || report.nxos_health;
+    if (data) renderDeviceHealth(data, category, needle);
+    return;
+  }
+  if (report.f5_health && ["system_health", "ha_status", "certificates", "pool_stability"].includes(category)) {
+    return renderDeviceHealth(report.f5_health, category, needle);
+  }
+  if (report.nxos_health && ["system_health", "vpc_health", "certificates", "port_stability"].includes(category)) {
+    return renderDeviceHealth(report.nxos_health, category, needle);
+  }
   if (category === "overview") {
     const overview = document.createElement("dl");
     overview.className = "result-summary report-device-overview";
@@ -3157,13 +3266,15 @@ function renderReportCommands() {
 function renderReportCategories() {
   const device = state.prophylaxisExplorerDevice;
   const categories = ["overview", ...new Set((device?.outputs || []).map((item) => item.category).filter(Boolean))];
+  if (device?.f5_health) categories.splice(1, 0, "system_health", "ha_status", "certificates", "pool_stability");
+  if (device?.nxos_health) categories.splice(1, 0, "system_health", "vpc_health", "certificates", "port_stability");
   if (device?.weekly_logs) categories.push("weekly_logs");
   if (device?.ignored_commands?.length) categories.push("unsupported");
   const buttons = categories.map((category) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = `button ${category === state.prophylaxisExplorerCategory ? "button-primary" : "button-secondary"}`;
-    button.textContent = titleCase(category === "transceivers" ? "optics" : category);
+    button.textContent = category === "vpc_health" ? "vPC Health" : category === "ha_status" ? "HA Status" : titleCase(category === "transceivers" ? "optics" : category);
     button.addEventListener("click", () => {
       state.prophylaxisExplorerCategory = category;
       renderReportCategories(); renderReportCommands();

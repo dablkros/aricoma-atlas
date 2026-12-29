@@ -13,9 +13,11 @@ from atlas.api.errors import AtlasError
 from atlas.api.operator_auth import require_operator
 from atlas.api.schemas.prophylaxis import ProphylaxisDeviceResponse
 from atlas.prophylaxis.cisco_raw import NXOS_LONG_OUTPUT_BYTES
+from atlas.prophylaxis.nxos_health import nxos_health
 from atlas.prophylaxis.nxos_logs import nxos_manifest
 from atlas.prophylaxis.f5_logs import build_manifest
 from atlas.prophylaxis.models import StoredCPUCheckResult
+from atlas.prophylaxis.f5_health import health
 from atlas.prophylaxis.overview import overview
 from atlas.prophylaxis.raw_export import export_device, site_export
 from atlas.prophylaxis.run_models import ProphylaxisRun
@@ -329,6 +331,8 @@ def prophylaxis_report_device(
 ) -> dict:
     report = _report_device(_report(request, run_id, artifact), device_id)
     facts, projected = overview(report)
+    f5 = health(report, facts)
+    nexus = nxos_health(report, facts)
     outputs = []
     for command, item in projected.items():
         outputs.append({key: value for key, value in item.items() if key != "stdout"} | {"command": command})
@@ -336,6 +340,8 @@ def prophylaxis_report_device(
         **{key: value for key, value in report.items() if key != "outputs"},
         "outputs": outputs,
         "identity": facts,
+        **({"nxos_health": nexus} if nexus else {}),
+        **({"f5_health": f5} if f5 else {}),
         **({"weekly_logs": nxos_manifest(report, export_device(report))} if report.get("nxos_window") else {}),
         **({"weekly_logs": build_manifest(report, export_device(report))} if report.get("f5_window") else {}),
     }

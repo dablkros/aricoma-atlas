@@ -19,7 +19,7 @@
 | 26–29 | Licencie a certifikáty | `show license summary`, `show license all`, `show license usage`, `show crypto ca certificates` |
 | 30–32 | Úložisko a diagnostika | `show cores`, `dir bootflash:`, `show diagnostic result module all` |
 | 33–34 | NTP | `show ntp status`, `show ntp peers` |
-| 35 | Logy | `show logging logfile start-time <od> end-time <do> &#124; include ".*-[0-4]-"` |
+| 35 | Logy | `show logging logfile start-time <od> end-time <do> &#124; include ".*-[0-4]-&#124;%ETHPORT-5-IF_(UP&#124;DOWN_)&#124;%ETH_PORT_CHANNEL-5-(PORT_&#124;FOP_CHANGED)&#124;%VPC-5-"` |
 | 36 | NTP | `show ntp peer-status` |
 
 Všetky položky sú povinné a používajú `ansible_command_timeout`. [Rola Cisco](../../automation/roles/atlas_check/tasks/raw/cisco.yml) používa sekvenčný `ansible.netcommon.cli_command`, chránený lokálny súbor s právami 0600 a existujúci reset spojenia. Zber okrem filtrovania logov ukladá pôvodné výstupy a nenačítava konfiguráciu. Pri otvorení reportu Atlas použije existujúce šablóny pre `show version` a `show inventory`. Ak zariadenie neuvádza build, v prehľade sa zobrazí dostupný názov obrazu pod označením Boot image. Export JSON zostáva nezmenený.
@@ -30,16 +30,31 @@ Na začiatku SSH relácie pre NX-OS Full Collection rola odošle `terminal lengt
 
 Položky 15–18, 22–25, 27 a 32 sú v registri označené `paged_commands`. Každá má samostatný limit 10 MiB. Pri ostatných položkách platí pôvodný limit nastavený v Atlase. V Browse reports načíta tlačidlo Load raw CLI output pre NX-OS Full Collection celý uložený text. Ak zber prekročil limit, zostane upozornenie o skrátení. VPN klient pri tejto kolekcii počíta s 900 sekundami pre Runner a 30 sekundami pre prenos výsledku.
 
+## Browse reports a TXT
+
+Full Collection zachováva 36 príkazov a pôvodný JSON export. Výpočty využívajú aj staršie uložené výstupy.
+TXT nového behu obsahuje súhrnné metriky. Detail CLI zostáva v pôvodných kategóriách.
+
+- **System Health** ukazuje využitie CPU podľa idle, pamäť, bootflash, uptime, zdroj času, vybraného NTP peera (stratum a reach), ventilátory, napájanie, teploty, diagnostiku modulov a licencie.
+- **vPC Health** vyhodnocuje peer, keepalive, konzistenciu, peer link a jednotlivé vPC. Bez úplných vstupov nepotvrdí stav OK.
+- **Certificates** porovnáva notAfter s časom zberu v UTC. Hranice sú 30, 60 a 90 dní. Dôveryhodnosť reťazca sa nevyhodnocuje.
+- **Port Stability** spája stav portu, príznaky členstva v port-channel a nenulové kumulatívne počítadlá. Aspoň dve správy ETHPORT IF_UP aj dve IF_DOWN pre ten istý port za sledované obdobie znamenajú možné kolísanie. Zmeny členstva sa počítajú osobitne. Ide o počty správ, z ktorých sa nedá určiť presný počet výpadkov. Staré reporty bez vybraných udalostí úrovne 5 nemajú spoľahlivú históriu prechodov.
+- **Weekly Logs** zoskupuje uložené riadky podľa facility, úrovne a kódu. Prvý a posledný čas sú v poradí súboru. Do UI sa posiela najviac 100 skupín, 500 portov, 500 vPC a 500 certifikátov. Hodnoty cookie v nových logoch sa maskujú.
+
+### Stav overenia na NX-OS 10.4(5)
+
+Dňa 29. 12. 2026 používateľ v CLI overil rozšírený filter v okne 22.–29. 12. Výstup obsahoval tri chyby a dve varovania. V tomto okne sa nepotvrdilo zachytenie udalostí úrovne 5. Spracovanie prechodov bolo overené lokálne na staršom výpise z rovnakého Nexusu. Pri najbližšom zbere s existujúcimi zmenami portov porovnať Weekly Logs a Port Stability s CLI. Zariadenie pri teste nehlásilo chýbajúce oprávnenia. Nie je potrebné meniť stav portov ani rolu účtu.
+
 ## Týždenné logy
 
-Nexus použije priamo na zariadení pevný filter `| include ".*-[0-4]-"`.
+Nexus použije priamo na zariadení pevný filter `| include ".*-[0-4]-|%ETHPORT-5-IF_(UP|DOWN_)|%ETH_PORT_CHANNEL-5-(PORT_|FOP_CHANGED)|%VPC-5-"`.
 Číslo môže byť aj v texte správy, preto Atlas ešte overí hlavičku.
 Počty v reporte vychádzajú len z prijatých riadkov. Prázdny úspešný výstup
 má stav `no_matches`. Pri odmietnutí filtra sa príkaz bez filtra neopakuje.
 
 Pri novom plnom zbere Atlas po prijatí a maskovaní CLI uloží iba syslog udalosti
 úrovní 0–4 (Emergency, Alert, Critical, Error, Warning). Rozhoduje hlavička
-záznamu. Úrovne 5–7 a riadky bez rozpoznanej úrovne vrátane samostatných
+záznamu. Z úrovne 5 uchová aj ETHPORT IF_UP a IF_DOWN_*, ETH_PORT_CHANNEL PORT_UP, PORT_DOWN, PORT_SUSPENDED, FOP_CHANGED a VPC. Počet selected_notice je podmnožinou prijatej úrovne 5. Ostatné udalosti úrovní 5–7 a riadky bez rozpoznanej úrovne vrátane samostatných
 pokračovaní správ sa zahodia pred uložením reportu. Filter nemení nastavenie
 zariadenia ani staršie reporty. JSON, samostatný log a ZIP obsahujú rovnaký
 filtrovaný výstup. Weekly Logs a manifest uvádzajú počty podľa úrovní pred

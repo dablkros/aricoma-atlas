@@ -144,10 +144,7 @@ PROFILE_SCOPE = {
     "checkpoint-gateway": "gateway",
 }
 
-# A Security Group is administered through Gaia gClish, not the ordinary
-# per-appliance Clish context. The transport deliberately rejects this shell
-# until its entry method is verified on an authorized device; keeping the
-# context explicit prevents silent execution in the wrong scope.
+# Never run group commands in the local appliance Clish context.
 PROFILE_SHELL_OVERRIDES = {
     "checkpoint-security-group": {"gaia_clish": "gaia_gclish"},
 }

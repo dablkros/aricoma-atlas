@@ -150,6 +150,9 @@ def overview(report):
             "show uptime", "show hostname",
         }:
             continue
+        if (platform == "checkpoint-gaia" and command == "show asset all"
+                and report["device"].get("collection_profile") == "checkpoint-security-group"):
+            continue  # Member serials do not identify a logical Security Group.
         found = _identity_fields(platform, command, item)
         for key, value in found.items():
             if ((command == "show inventory" and key == "serial_number")

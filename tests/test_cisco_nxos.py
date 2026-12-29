@@ -22,7 +22,7 @@ import test_prophylaxis_tenants as fixtures
 
 RANGE = "12/20/2026:17:00:00--12/13/2026:17:00:00"
 OLD_WEEK = "show logging logfile start-time 2026 dec 13 17:00:00 end-time 2026 dec 20 17:00:00"
-PIPE = ' | include ".*-[0-4]-"'
+PIPE = ' | include ".*-[0-4]-|%ETHPORT-5-IF_(UP|DOWN_)|%ETH_PORT_CHANNEL-5-(PORT_|FOP_CHANGED)|%VPC-5-"'
 WEEK = OLD_WEEK + PIPE
 PLATFORM = "cisco-nxos"
 EXTRA = {
@@ -302,6 +302,21 @@ class NxosReports(unittest.TestCase):
         self.assertEqual((counts["3"], counts["5"]), (1, 20000))
         txt = self.client.get(self.member.split("/reports/")[0] + "/report.txt", headers=self.headers)
         self.assertIn("syslog_error", txt.text)
+
+    def test_selected_notices_and_health(self):
+        data = records()
+        notice = "2026 Dec 15 14:02:00 sw %ETHPORT-5-IF_UP: Interface Ethernet1/1 is up\n"
+        data[-2]["stdout"] = notice + LOG.replace("permission denied", "cookie secret-demo")
+        result = self.collect(data, "COMPLETED")
+        stored = result["collection_output"][-2]["raw_cli"]
+        self.assertIn(notice, stored)
+        self.assertNotIn("secret-demo", stored)
+        detail = self.client.get(self.member, headers=self.headers).json()
+        self.assertEqual(detail["nxos_health"]["ports"]["up"], 1)
+        self.assertEqual(detail["weekly_logs"]["files"][0]["severity_counts"]["selected_notice"], 1)
+        self.assertNotIn("nxos_health", result)
+        txt = self.client.get(self.member.split("/reports/")[0] + "/report.txt", headers=self.headers)
+        self.assertIn("vpc_assessment", txt.text)
 
     def test_no_weekly_events_at_requested_levels(self):
         data = records()

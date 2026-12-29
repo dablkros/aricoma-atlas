@@ -43,6 +43,17 @@ Podľa dodaných výsledkov CLI má každý príkaz nasledujúci stav. Stav over
 | `cd /; list net self recursive` | Nepotvrdený |
 | `cd /; list net route-domain recursive` | Nepotvrdený |
 
+### Browse reports pri Full Collection
+
+- **System Health** uvádza aktuálne CPU, pamäť, swap a nastavenie NTP. [Overenie prístupu](f5-access.md) eviduje chýbajúce merania.
+- **HA Status** ukazuje rolu, ConfigSync, traffic groups a počet správ o dokončení synchronizácie. Stav mimo Active/Standby alebo In Sync vyžaduje kontrolu.
+- **Certificates** porovnáva čas expirácie objektu s časom začiatku zberu v UTC. Používa hranice 30, 60 a 90 dní. Pri bundle je to hodnota objektu.
+- **Pool Stability** počíta správy podľa poolu a člena. Aspoň dve správy up aj dve down označia možné opakované výpadky. Viac procesov TMM môže hlásiť ten istý jav. Počty správ preto neurčujú počet výpadkov.
+- **Weekly Logs** zoskupí zhodné maskované správy podľa kategórie a úrovne. Uvádza počet, prvý a posledný čas. Zobrazuje najviac 100 opakovaných skupín. Agregácia má limit 20 000 skupín správ a 10 000 cieľov. Ostatné tabuľky sprístupňujú na vyhľadávanie prvých 500 riadkov.
+
+TXT uvádza súhrnné metriky. Formát exportu JSON zostáva zachovaný.
+Pri novom zbere sa pred uložením maskuje aj hodnota cookie. Historické súbory vrátane ZIP môžu stále obsahovať citlivé údaje. Uchovávať ich v obmedzenom úložisku a pred zdieľaním anonymizovať.
+
 ### Týždenné logy
 
 Pri novom plnom zbere TMSH filtruje každú zo siedmich kategórií pred prenosom.
@@ -50,15 +61,15 @@ Výraz kontroluje pozíciu závažnosti za časom. Na zariadení bol overený LT
 ostatné kategórie používajú rovnaký formát s vlastným názvom. Ak TMSH výslovne
 odmietne filter, Atlas zopakuje iba príslušnú kategóriu raz bez grep, s rovnakým
 168-hodinovým rozsahom. Uplatní sa rovnaký limit 10 MiB a Atlas vyfiltruje
-úrovne 0–4 pred uložením reportu. Weekly Logs a manifest označia opakovanie
+úrovne 0–4 a vybrané LTM notice pred uložením reportu. Weekly Logs a manifest označia opakovanie
 poľom `filter_fallback`. JSON obsahuje skutočný príkaz druhého pokusu.
 Pri chybe spojenia, oprávnení, dátumu alebo všeobecnej chybe TMSH sa dotaz
 neopakuje. Počty v Atlase sa vzťahujú len na
-prijaté riadky. Staršie reporty používajú pôvodný príkaz bez filtra.
+prijaté riadky. Staršie reporty používajú pôvodný príkaz s filtrom 0–4 alebo bez filtra.
 
-Pri novom plnom zbere Atlas po prijatí a maskovaní CLI uloží iba syslog udalosti
+Pri novom plnom zbere Atlas po prijatí a maskovaní CLI uloží syslog udalosti
 úrovní 0–4 (Emergency, Alert, Critical, Error, Warning). Rozhoduje hlavička
-záznamu. Úrovne 5–7 a riadky bez rozpoznanej úrovne vrátane samostatných
+záznamu. Pri LTM politika `0-4+ltm-events` zachová aj vybrané notice pre zmeny stavu poolov, členov, nodov, monitorov, HA a ConfigSync. Počet prijatých notice zahŕňa aj vybrané správy v `selected_notice`. Ostatné udalosti úrovní 5–7 a riadky bez rozpoznanej úrovne vrátane samostatných
 pokračovaní správ sa zahodia pred uložením reportu. Filter nemení nastavenie
 zariadenia ani staršie reporty. JSON, samostatný log a ZIP obsahujú rovnaký
 filtrovaný výstup. Weekly Logs a manifest uvádzajú počty podľa úrovní pred
@@ -66,7 +77,7 @@ limitom reportu. `filtered_out` znamená, že príkaz vrátil len nižšie prior
 `unclassified` upozorňuje na nerozpoznané riadky pri prázdnom výsledku.
 Skrátenie na strane zariadenia alebo prenosu môže ovplyvniť úplnosť.
 
-Pri plnom zbere sa pridá sedem príkazov pre `ltm`, `messages`, `kernel`, `tmm`, `daemon`, `audit` a `security`. Príklad formátu pre TMSH je `show sys log ltm range 12/16/2026:18:39:50--12/9/2026:18:39:50 | grep -E "^[ ]*ltm +[0-9-]+ +[0-9:]+ +(emerg|alert|crit|err|warning|warn) "`. Backend od začiatku behu v UTC odpočíta presne 168 hodín. Koniec a začiatok prevedie osobitne do časového pásma lokality. V NetBoxe nastav **Site → Time zone** podľa hodín TMOS a over dostupnosť údajov IANA v kontajneri Atlasu. Pri chýbajúcej alebo neplatnej zóne, prípadne nejednoznačnej lokálnej hodine počas zmeny času, Atlas zber logov preskočí a uvedie dôvod. Ostatné diagnostické príkazy pokračujú.
+Pri plnom zbere sa pridá sedem príkazov pre `ltm`, `messages`, `kernel`, `tmm`, `daemon`, `audit` a `security`. Príklad formátu pre TMSH je `show sys log daemon range 12/16/2026:18:39:50--12/9/2026:18:39:50 | grep -E "^[ ]*daemon +[0-9-]+ +[0-9:]+ +(emerg|alert|crit|err|warning|warn) "`. Backend od začiatku behu v UTC odpočíta presne 168 hodín. Koniec a začiatok prevedie osobitne do časového pásma lokality. V NetBoxe nastav **Site → Time zone** podľa hodín TMOS a over dostupnosť údajov IANA v kontajneri Atlasu. Pri chýbajúcej alebo neplatnej zóne, prípadne nejednoznačnej lokálnej hodine počas zmeny času, Atlas zber logov preskočí a uvedie dôvod. Ostatné diagnostické príkazy pokračujú.
 
 V **Browse reports** vyber beh, lokalitu a člena HA. Karta **Weekly Logs** ukazuje stav všetkých siedmich príkazov a ponúka samostatné súbory, manifest a ZIP za zariadenie. ZIP obsahuje len dostupné logy a manifest. Úspešný príkaz s nulovým výstupom vytvorí nulový súbor (`empty_output`). Neúspešný príkaz bez výstupu má iba záznam v manifeste. Pri dosiahnutí limitu zostáva bezpečný obsah po posledný celý riadok, stav `truncated` a chyba `output_limit_exceeded`. Údaje z JSON po dekódovaní reťazca `raw_cli` a obsah súboru v UTF-8 musia byť rovnaké. Maskovanie tajomstiev prebieha pred zápisom.
 

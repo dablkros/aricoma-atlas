@@ -201,3 +201,35 @@ function overview() {
   assert.match(requested, /full=true/);
   assert.equal(pre.textContent, full);
 })().catch(err => {console.error(err); process.exitCode = 1;});
+
+{
+  const elements = {prophylaxisExplorerCategories: element(), prophylaxisExplorerCommands: element()};
+  const local = {elements, document: {createElement: element}, titleCase: value => value,
+    state: {prophylaxisExplorerDevice: {f5_health: {}, weekly_logs: {}}}};
+  vm.runInNewContext(app.slice(app.indexOf("function structuredTable("),
+    app.indexOf("function savedDeviceFacts(")), local);
+  local.renderReportCategories();
+  assert.deepEqual(elements.prophylaxisExplorerCategories.children.map(b => b.textContent),
+    ["overview", "system_health", "HA Status", "certificates", "pool_stability", "weekly_logs"]);
+  const data = {system: {CPU: "5%"}, ha: {groups: [], total: 0}, certificates: {rows: [], total: 0},
+    pools: {rows: [{pool: "demo"}], total: 1, duplicates: [], duplicate_groups: 0, observed: 1}};
+  for (const key of ["system_health", "ha_status", "certificates", "pool_stability", "weekly_logs"]) {
+    local.renderDeviceHealth(data, key, "");
+    assert.ok(elements.prophylaxisExplorerCommands.children.at(-1).children.length);
+  }
+  local.renderDeviceHealth(data, "pool_stability", "not-present");
+  const panel = elements.prophylaxisExplorerCommands.children.at(-1);
+  assert.match(panel.children[1].textContent, /predates/);
+  assert.equal(panel.children.at(-1).textContent, "No matching rows.");
+  const nexus = {system: {CPU: "5%"}, sensors: [], certificates: data.certificates,
+    vpc: {summary: {Assessment: "OK"}, rows: [], total: 0},
+    ports: {rows: [{port: "Eth1/1", counters: "FCS-Err=2"}], total: 1, groups: [], group_count: 0}};
+  local.state.prophylaxisExplorerDevice = {nxos_health: nexus, outputs: [{category: "ha_status"}]};
+  local.renderReportCategories();
+  assert.deepEqual(elements.prophylaxisExplorerCategories.children.map(b => b.textContent),
+    ["overview", "system_health", "vPC Health", "certificates", "port_stability", "HA Status"]);
+  for (const key of ["system_health", "vpc_health", "certificates", "port_stability", "weekly_logs"]) {
+    local.renderDeviceHealth(nexus, key, "");
+    assert.ok(elements.prophylaxisExplorerCommands.children.at(-1).children.length);
+  }
+}

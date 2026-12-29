@@ -149,6 +149,12 @@ def parse_checkpoint_command_output(
             if definition.parser.engine == "atlas_custom" else None
         ),
     }
+    if profile == "checkpoint-security-group" and result.command == "show asset all":
+        # Preserve member data verbatim until we have a member-aware parser.
+        return result.model_copy(update={
+            **common, "parser_engine": "none", "parser_template": None,
+            "parser_version": None, "parser_status": "template_missing", "parsing_status": "no_parser",
+        })
     if definition.parser.engine == "none":
         return result.model_copy(update={
             **common, "parser_status": "template_missing", "parsing_status": "no_parser",

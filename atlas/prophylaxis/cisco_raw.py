@@ -297,6 +297,20 @@ def classify_command_record(
     evidence = f"{message}\n{stdout if inspect_stdout else ''}".strip()
     common = dict(command=command, duration_ms=duration_ms,
                   started_at=started, finished_at=finished)
+    if platform == "checkpoint-gaia":
+        # Historical diagnostics inside HCP, configuration and logs are data.
+        first = stdout.lstrip().partition("\n")[0]
+        if re.match(r"(?i)^(?:CLISH\w+\s|(?:-?bash: )?\S+: command not found)", first):
+            if _PERMISSION.search(first):
+                return CiscoRawCommandResult(**common, status="permission_denied", reason_code="permission_denied")
+            if _UNSUPPORTED.search(first) or "command not found" in first.lower():
+                return CiscoRawCommandResult(**common, status="unsupported", reason_code="unsupported_command")
+            return CiscoRawCommandResult(**common, status="error", reason_code="command_execution_error")
+        if command in {"show configuration", "tail -3000 /var/log/messages", "dmesg",
+                       "show syslog dmesg", "hcp --show-last-full"}:
+            evidence = message
+            if re.match(r"(?i)^(?:\S+: ){0,3}(?:permission denied|invalid command|unknown command)\b", first):
+                evidence += "\n" + first
     if nxos_base:
         if message in {"not_executed", "missing_device_timezone", "invalid_device_timezone",
                        "ambiguous_log_range", "invalid_date_range"}:
@@ -375,6 +389,7 @@ def classify_command_record(
     elif not cleaned.strip() or (nxos_base and _PROMPT_ONLY.fullmatch(cleaned)):
         return CiscoRawCommandResult(**common, status="empty", reason_code="empty_output")
     if nxos_base and command.startswith(NXOS_LOG + " start-time "):
+        cleaned = re.sub(r"(?i)(\bcookie\b[ \t]*(?:[:=]|[ \t])[ \t]*)[^\r\n]+", r"\1<redacted>", cleaned)
         cleaned, counts, clipped = filter_weekly(cleaned, nxos=True, limit=max_output_bytes)
         return CiscoRawCommandResult(**common, status="truncated" if clipped else "success",
                                      stdout=cleaned, truncated=clipped, severity_counts=counts)

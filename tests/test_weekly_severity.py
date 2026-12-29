@@ -20,7 +20,10 @@ class SeverityTests(TestCase):
         lines = [f"2026 Dec  1 11:33:46.709 core %ETH_PORT_CHANNEL-{n}-FOP_CHANGED: %ABC-0-ERR: error\n"
                  for n in range(8)]
         text, counts, clipped = filter_weekly("".join(lines), nxos=True, limit=1024)
-        self.assertEqual(text, "".join(lines[:5]))
+        self.assertEqual(text, "".join(lines[:6]))  # FOP_CHANGED is a selected level 5 event.
+        self.assertEqual(counts["selected_notice"], 1)
+        unrelated = lines[5].replace("FOP_CHANGED", "OTHER")
+        self.assertEqual(filter_weekly(unrelated, nxos=True, limit=1024)[0], "")
         self.assertEqual(counts["unclassified"], 0)
         self.assertFalse(clipped)
 

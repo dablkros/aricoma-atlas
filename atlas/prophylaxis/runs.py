@@ -24,8 +24,12 @@ from atlas.prophylaxis.evaluation import evaluate_uptime
 from atlas.prophylaxis.inventory import (
     InventoryIdentity, hostname_matches, model_matches, raw_identity, valid_serial,
 )
-from atlas.prophylaxis.nxos_logs import nxos_commands
+from atlas.prophylaxis.f5_health import health_metrics
 from atlas.prophylaxis.f5_logs import collection_window, planned_logs
+from atlas.prophylaxis.nxos_health import nxos_metrics
+from atlas.prophylaxis.weekly_severity import NXOS_POLICY
+from atlas.prophylaxis.nxos_logs import nxos_commands
+from atlas.prophylaxis.overview import overview
 from atlas.prophylaxis.models import (
     CheckId,
     CollectionStatus,
@@ -690,7 +694,7 @@ class DeviceFactsRunService:
         elif f5:
             command_specs = f5_tmsh.PACKS[mode]
             if window:
-                window = {**window, "severity_filter": "0-4"}
+                window = {**window, "severity_filter": f5_tmsh.LTM_POLICY}
                 command_specs += planned_logs(window)
         elif fortios:
             command_specs = (
@@ -737,7 +741,7 @@ class DeviceFactsRunService:
         if window:
             if nxos:
                 report["nxos_window"] = {**window, "pack_version": NXOS_BASE.version,
-                                         "severity_filter": "0-4"}
+                                         "severity_filter": NXOS_POLICY}
             else:
                 report["f5_window"] = window
         stage = "inventory"
@@ -998,6 +1002,12 @@ class DeviceFactsRunService:
                 for key, label in (("0", "emergency"), ("1", "alert"), ("2", "critical"),
                                    ("3", "error"), ("4", "warning"), ("unclassified", "unclassified"))
             } if log_counts else {}
+            if f5 and mode == "full_collection":
+                log_metrics["selected_ltm_notices"] = sum(row.get("selected_notice", 0) for row in log_counts)
+                log_metrics.update(health_metrics(report, overview(report)[0]))
+            if nxos:
+                log_metrics["selected_nxos_notices"] = sum(row.get("selected_notice", 0) for row in log_counts)
+                log_metrics.update(nxos_metrics(report, overview(report)[0]))
             values = DiagnosticValues(
                 outcome=outcome,
                 reason_code=("command_errors_present" if real_failures else None),
@@ -1026,7 +1036,9 @@ class DeviceFactsRunService:
                 values=values,
             )
             additional_results: list[ProphylaxisCheckResult] = []
-            if self.inventory_reconciliation_enabled and successful:
+            # A global asset response can contain just one responding member.
+            if (self.inventory_reconciliation_enabled and successful
+                    and collection_profile != "checkpoint-security-group"):
                 try:
                     additional_results.extend(self._reconcile_inventory(
                         device_id, name, management_ip, platform, raw_identity(report), source=device,

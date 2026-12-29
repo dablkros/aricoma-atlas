@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from atlas.prophylaxis.weekly_severity import severity_metadata
 from atlas.services.errors import DependencyError
-from automation.library.atlas_f5_tmsh import LOG_TYPES, log_commands, no_matching_logs
+from automation.library.atlas_f5_tmsh import LOG_TYPES, LTM_POLICY, log_commands, no_matching_logs
 
 
 def collection_window(netbox, device, started_at):
@@ -49,7 +49,7 @@ def collection_window(netbox, device, started_at):
 
 def planned_logs(window):
     if window.get("range"):
-        commands = log_commands(window["range"])
+        commands = log_commands(window["range"], events=window.get("severity_filter") == LTM_POLICY)
         # Only the rejected categories and historical reports use range-only commands.
         return tuple(
             command if window.get("severity_filter") and not window.get(f"fallback_{kind}")

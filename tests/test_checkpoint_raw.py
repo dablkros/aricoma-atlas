@@ -33,6 +33,33 @@ class CheckPointRawTests(unittest.TestCase):
             "failed": False,
         }
 
+    def test_historical_errors_are_preserved_but_cli_errors_fail(self):
+        for command in ("hcp --show-last-full", "tail -3000 /var/log/messages",
+                        "show syslog dmesg", "dmesg", "show configuration"):
+            result = classify_command_record(
+                self.record(command, "log: connection timed out, permission denied"),
+                platform="checkpoint-gaia", max_output_bytes=4096,
+            )
+            self.assertEqual("success", result.status)
+            self.assertIn("timed out", result.stdout)
+        for command, output in [("show virtual-system all", "CLINFR0329 Invalid command"),
+                                ("hcp --show-last-full", "bash: hcp: command not found")]:
+            result = classify_command_record(self.record(command, output),
+                                              platform="checkpoint-gaia", max_output_bytes=4096)
+            self.assertEqual("unsupported", result.status)
+
+    def test_group_member_serial_stays_in_raw_output_only(self):
+        from atlas.prophylaxis.overview import overview
+        profile = "checkpoint-security-group"
+        record = self.record("show asset all", "Serial Number: MEMBER01", "gaia_gclish")
+        result = classify_command_record(record, platform="checkpoint-gaia", max_output_bytes=4096)
+        parsed = parse_checkpoint_command_output(result, profile=profile, shell="gaia_gclish")
+        self.assertEqual("no_parser", parsed.parsing_status)
+        self.assertIn("MEMBER01", parsed.stdout)
+        facts, _ = overview({"device": {"platform": "checkpoint-gaia", "collection_profile": profile},
+                             "outputs": {"show asset all": parsed.model_dump()}})
+        self.assertNotIn("serial_number", facts)
+
     def test_explicit_profile_wins_and_incompatible_platform_is_rejected(self):
         device = {
             "platform": {"slug": "checkpoint-gaia"},

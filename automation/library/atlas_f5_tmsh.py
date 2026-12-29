@@ -96,7 +96,7 @@ def no_matching_logs(text):
 RANGE_PART = r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}:[0-9]{2}:[0-9]{2}:[0-9]{2}"
 PRIVATE = re.compile(r"-----BEGIN [^-\n]*PRIVATE KEY-----.*?(?:-----END [^-\n]*PRIVATE KEY-----|\Z)", re.S)
 SECRET = re.compile(
-    r"(?im)(\b(?:passphrase|password|passwd|secret|registration[ \t]+key|"
+    r"(?im)(\b(?:cookie|passphrase|password|passwd|secret|registration[ \t]+key|"
     r"authorization|api[-_]key|access[-_]token|token)\b[\x22']?[ \t]*(?:[:=][ \t]*|[ \t]+))[^\r\n]+"
 )
 
@@ -109,7 +109,11 @@ def sanitize(text, secrets=()):
     return text
 
 
-def log_commands(date_range):
+LTM_POLICY = "0-4+ltm-events"
+LTM_NOTICE = r"notice .*(Pool |Node |monitor status|[Ff]ailover|[Cc]onfig[Ss]ync|sync |[Ss]tandby|[Aa]ctive)"
+
+
+def log_commands(date_range, *, events=True):
     if not date_range:
         return ()
     if not re.fullmatch(RANGE_PART + "--" + RANGE_PART, date_range):
@@ -118,11 +122,14 @@ def log_commands(date_range):
     if not 165 <= (end - start).total_seconds() / 3600 <= 171:
         raise ValueError("invalid log range")
     # Match the severity column only. An event body may contain "err" at any level.
-    return tuple(
-        f'show sys log {kind} range {date_range} | grep -E "^[ ]*{kind} +[0-9-]+ +[0-9:]+ '
-        '+(emerg|alert|crit|err|warning|warn) "'
-        for kind in LOG_TYPES
-    )
+    commands = []
+    for kind in LOG_TYPES:
+        prefix = f'show sys log {kind} range {date_range} | grep -E "^[ ]*{kind} +[0-9-]+ +[0-9:]+ +'
+        levels = "(emerg|alert|crit|err|warning|warn) "
+        if events and kind == "ltm":
+            levels = f"({levels}|{LTM_NOTICE})"
+        commands.append(prefix + levels + '"')
+    return tuple(commands)
 
 
 def now():

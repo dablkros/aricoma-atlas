@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 
 from atlas.prophylaxis.nxos_logs import nxos_commands
-from atlas.prophylaxis.weekly_severity import NXOS_FILTER
+from atlas.prophylaxis.weekly_severity import NXOS_FILTER, NXOS_LEGACY_FILTER, NXOS_POLICY
 from atlas.prophylaxis.f5_logs import planned_logs
 from atlas.prophylaxis.platforms import ANSIBLE_PLATFORMS, FORTIOS_SSH_PROFILE
 from automation.library.atlas_f5_tmsh import PACKS, PLATFORM
@@ -39,6 +39,8 @@ def export_device(report):
         by_command = {item["command"]: item for item in results}
         window = report["nxos_window"]
         commands = nxos_commands(window.get("range"), plan=True)
+        if window.get("severity_filter") and window["severity_filter"] != NXOS_POLICY:
+            commands = tuple(cmd.replace(NXOS_FILTER, NXOS_LEGACY_FILTER) for cmd in commands)
         if not window.get("severity_filter"):
             # Preserve the command and position for runs predating the device filter.
             commands = tuple(cmd.removesuffix(NXOS_FILTER) for cmd in commands)

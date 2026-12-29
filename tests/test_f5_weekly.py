@@ -42,7 +42,9 @@ class WindowTests(unittest.TestCase):
 
     def test_tmsh_filter_and_pre_filter_history(self):
         old = planned_logs({"range": RANGE})
-        commands = planned_logs({"range": RANGE, "severity_filter": "0-4"})
+        legacy = planned_logs({"range": RANGE, "severity_filter": "0-4"})
+        self.assertNotIn("notice", legacy[0])
+        commands = planned_logs({"range": RANGE, "severity_filter": tmsh.LTM_POLICY})
         self.assertEqual(commands, tmsh.log_commands(RANGE))
         for kind, original, command in zip(tmsh.LOG_TYPES, old, commands, strict=True):
             self.assertEqual(original, f"show sys log {kind} range {RANGE}")
@@ -206,6 +208,9 @@ class WeeklyDownloadTests(unittest.TestCase):
         outputs = {kind: (tmsh.NO_MATCH if kind in empty else f"{kind} 12-15 09:00:00 notice drop\n{kind} 12-15 09:00:01 err event")
                    + "\r\n" for kind in tmsh.LOG_TYPES}
 
+        outputs["ltm"] += "ltm 12-15 09:00:02 notice h mcpd[1]: Pool /P/a member /P/b:80 monitor status down.\n"
+        outputs["security"] += "security 12-15 09:00:02 err h AUTHCACHE Error processing cookie secret-example\n"
+
         def collect(**kw):
             channels = [Channel() for _ in tmsh.FULL] + [Channel(v.encode()) for v in outputs.values()]
             if retry:
@@ -225,13 +230,17 @@ class WeeklyDownloadTests(unittest.TestCase):
         root = Path(run["report_path"]).parent / "logs" / "1"
         manifest = json.loads((root / "manifest.json").read_text())
         self.assertEqual(manifest["collection_window"]["device_timezone"], "Europe/Bratislava")
-        self.assertEqual(manifest["collection_window"]["severity_filter"], "0-4")
+        self.assertEqual(manifest["collection_window"]["severity_filter"], tmsh.LTM_POLICY)
         artifact = run["raw_reports"][0]["artifact"]
         url = f"/api/prophylaxis/runs/{run['run_id']}/reports/{artifact}"
         exported = self.client.get(url + "/download", headers=self.headers).json()["devices"][0]
         self.assertEqual(exported["collection_stats"]["successful"], 50)
         self.assertEqual(manifest.pop("artifact"), artifact)
-        self.assertEqual(self.client.get(url + "/devices/1", headers=self.headers).json()["weekly_logs"], manifest)
+        detail = self.client.get(url + "/devices/1", headers=self.headers).json()
+        self.assertEqual(detail["weekly_logs"], manifest)
+        self.assertEqual(detail["f5_health"]["pools"]["down"], 1)
+        self.assertNotIn("secret-example", json.dumps(exported))
+        self.assertIn("pool_down_events", Path(run["report_path"]).read_text())
         for kind, file, item in zip(outputs, manifest["files"], exported["collection_output"][-7:], strict=True):
             self.assertEqual(file["command"], item["command"])
             if retry and kind == "ltm":
@@ -251,8 +260,10 @@ class WeeklyDownloadTests(unittest.TestCase):
             self.assertNotIn("query_result", item)
             self.assertEqual(file["query_result"], "no_matches" if kind in empty else "records_observed")
             expected = outputs[kind] if kind in empty else outputs[kind].split("\n", 1)[1]
-            self.assertEqual(file["severity_counts"]["5"], int(kind not in empty))
-            self.assertEqual(file["severity_counts"]["3"], int(kind not in empty))
+            self.assertEqual(file["severity_counts"]["5"], int(kind not in empty) + int(kind == "ltm"))
+            if kind == "security":
+                expected = expected.replace("secret-example", "<redacted>")
+            self.assertEqual(file["severity_counts"]["3"], int(kind not in empty) + int(kind == "security"))
             self.assertEqual(item["raw_cli"], expected)
             self.assertEqual((root / f"{kind}.log").read_bytes(), expected.encode())
 
