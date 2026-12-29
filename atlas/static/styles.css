@@ -761,6 +761,22 @@ h2 {
 .report-explorer-summary { margin: 1rem 0; }
 .report-explorer-metrics,
 .report-device-overview { max-width: none; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.afi-section { min-width: 0; overflow-wrap: anywhere; }
+.afi-section summary { cursor: pointer; }
+.afi-section .report-device-overview {
+  margin-top: .55rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(14rem, 30%)), 1fr));
+}
+.afi-section .afi-notice {
+  margin: .55rem 0 0;
+  padding: .55rem .65rem;
+  border-radius: 9px;
+  background: var(--warning-soft);
+  color: #8a5007;
+  font-size: .85rem;
+}
+.afi-section details { margin-top: .65rem; }
+.afi-section details summary { color: var(--ink-soft); font-size: .85rem; font-weight: 650; }
 .report-device-overview .afi-warning { grid-column: 1 / -1; background: var(--warning-soft); }
 .report-device-overview .afi-warning dd { color: #8a5007; }
 .report-category-nav { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 1rem 0; }

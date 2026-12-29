@@ -31,21 +31,70 @@ const context = {
 vm.runInNewContext(app.slice(app.indexOf("function afiSection("),
   app.indexOf("function renderProphylaxisRun(")), context);
 {
-  const row = {lookup: {data: {evaluation: {status: "UNKNOWN"}}},
-    display: {"Inventory warning": "Stale catalog", "Reason": "stale_inventory"}};
-  const afi = {status: "DONE", devices: {1: row}};
-  const section = context.afiSection(afi, 1);
-  assert.equal(section.children[0].children[1].textContent, "UNKNOWN");
-  assert.equal(section.children[1].children[1].className, "afi-warning");
-  row.followup = {data: {evaluation: {status: "UPDATE_AVAILABLE"}}};
-  assert.equal(context.afiSection(afi, 1).children[0].children[1].textContent, "UPDATE AVAILABLE");
-  const tenant = context.afiSection({devices: {1: {deployment: "Tenant",
-    display: {"Identity warning": "Catalog lookup only"}}}}, 1);
-  assert.match(tenant.children[0].textContent, /BIG-IP Tenant · Read only/);
-  assert.equal(tenant.children[1].children[1].className, "afi-warning");
+  const ev = {status: "UPDATE_AVAILABLE", latest_in_train: "10.4(8)", latest_known: "10.7(1)",
+    compatibility: "CONFIRMED", vendor_suggested: ["NXOS-10.5(6)", "10.6(4)"],
+    recommendation_source: "vendor", recommended: "NX-OS-10.6(4)"};
+  const data = {evaluation: ev, recommendations: {vendor: {version: "10.5(6)"}},
+    observations: [
+      {source: "cisco-software", finished_at: "2026-12-29T11:43:20+01:00"},
+      {source: "cisco-software", finished_at: "2026-12-28T10:43:00Z"},
+      {source: "cisco-software", finished_at: "bad"},
+      {source: "cisco-eox", finished_at: "2026-12-30T10:43:00Z"}]};
+  const row = {model: "N9K-C93360YC-FX2", platform: "NX-OS", installed: "10.4(5)",
+    lookup: {status: "OK", data}, display: {"AFI model ID": "7", "Follow-up · Lookup": "HTTP_503"}};
+  function render(device = row) {
+    const section = context.afiSection({status: "DONE", devices: {1: device}}, 1);
+    const [heading, grid] = section.children;
+    const technical = section.children.at(-1);
+    assert.equal(technical.children[0].textContent, "Technical details");
+    assert.ok(!technical.open);
+    const fields = Object.fromEntries(grid.children.map(pair => pair.children.map(cell => cell.textContent)));
+    return {fields, badge: heading.children[1]?.textContent, heading: heading.textContent,
+      note: section.children.length === 4 ? section.children[2].textContent : "", technical};
+  }
+  const compact = render();
+  assert.equal(compact.badge, "UPDATE AVAILABLE");
+  assert.deepEqual(Object.keys(compact.fields), ["Hardware model", "Operating system", "Installed version",
+    "Latest in current train", "Latest known", "Vendor recommended", "Aricoma recommended",
+    "Compatibility", "Last synchronized"]);
+  assert.deepEqual(Object.values(compact.fields), ["N9K-C93360YC-FX2", "NX-OS", "10.4(5)", "10.4(8)",
+    "10.7(1)", "10.5(6), 10.6(4)", "—", "Confirmed", "29.12.2026 10:43 UTC"]);
+  assert.match(compact.note, /upgrade path/);
+  assert.equal(compact.technical.children[1].children.length, 3);
+  data.recommendations.aricoma = {version: "10.5(6)"};
+  assert.equal(render().fields["Aricoma recommended"], "10.5(6)");
+  data.recommendations.aricoma.historical_only = true;
+  data.recommendations.vendor = {version: "10.6(4)", historical_only: true};
+  assert.equal(render().fields["Aricoma recommended"], "—");
+  assert.equal(render().fields["Vendor recommended"], "10.5(6)");
+  row.followup = {status: "HTTP_503"};
+  assert.match(render().note, /earlier results/);
+  assert.equal(render().badge, "UPDATE AVAILABLE");
+  row.lookup = {status: "NO_DATA"};
+  row.followup = {status: "OK", data: {evaluation: {status: "UNKNOWN", reason: "stale_inventory",
+    recommendation_source: "aricoma", recommended: "17.3.2", vendor_suggested: ["IOSXE-17.3.1a",
+      "IOS-XE-17.3.1a", "17.3.1"]}, installed_compatibility: "UNKNOWN"}};
+  row.platform = "IOS-XE";
+  assert.equal(render().badge, "UNKNOWN");
+  assert.match(render().note, /stale/);
+  assert.equal(render().fields["Vendor recommended"], "17.3.1a, 17.3.1");
+  assert.equal(render().fields["Aricoma recommended"], "17.3.2");
+  assert.equal(render().fields.Compatibility, "Unverified");
+  assert.equal(render().fields["Last synchronized"], "—");
   delete row.followup;
-  delete row.lookup.data.evaluation;
-  assert.equal(context.afiSection(afi, 1).children[0].children.length, 0);
+  assert.equal(render().badge, "NO DATA");
+  assert.equal(Object.keys(render().fields).length, 3);
+  const tenant = render({platform: "BIG-IP", deployment: "Tenant", lookup: {status: "OK", data: {
+    release_inventory: {latest_known: "17.5.1.11", coverage: "unverified_pairing"},
+    installed_compatibility: "UNKNOWN"}}});
+  assert.match(tenant.heading, /BIG-IP Tenant · Read only/);
+  assert.match(tenant.note, /identity unverified.*compatibility/);
+  assert.equal(tenant.fields["Latest known"], "17.5.1.11");
+  assert.equal(tenant.fields.Compatibility, "Unverified");
+  assert.equal(tenant.badge, "LOOKUP OK");
+  assert.match(render({platform: "BIG-IP", lookup: {status: "OK", data: {
+    release_inventory: {coverage: "documented_subset"}}}}).note, /Partial hardware coverage/);
+  assert.equal(render({platform: "BIG-IP", reason: "IDENTITY_UNVERIFIED"}).badge, "IDENTITY UNVERIFIED");
 }
 vm.runInNewContext(app.slice(app.indexOf("function renderReportCommands("),
   app.indexOf("async function openReportExplorer(")), context);

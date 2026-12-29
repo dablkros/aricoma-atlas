@@ -2349,33 +2349,104 @@ function runScope(run) {
 
 function afiSection(afi, id) {
   const section = document.createElement("details");
+  section.className = "afi-section";
   const heading = document.createElement("summary");
   heading.textContent = "Aricoma Firmware Intelligence (AFI)";
-  const row = afi.devices?.[id];
-  if (row?.deployment === "Tenant") heading.textContent += " · BIG-IP Tenant · Read only";
-  const assessment = (row?.followup || row?.lookup)?.data?.evaluation;
-  if (assessment) {
+  const row = afi.devices?.[id] || {};
+  if (row.deployment === "Tenant") heading.textContent += " · BIG-IP Tenant · Read only";
+  const selected = [row.followup, row.lookup].find(entry =>
+    entry?.data && (!entry.status || entry.status === "OK"));
+  const data = selected?.data;
+  const ev = data?.evaluation;
+  const status = ev?.status || (selected && "LOOKUP OK") || row.reason || row.followup?.status ||
+    row.lookup?.status || afi.reason || afi.status;
+  if (status) {
     const badge = document.createElement("span");
     const tone = {RECOMMENDED: "healthy", UP_TO_DATE: "healthy", UPDATE_AVAILABLE: "degraded"};
-    badge.className = "status-pill status-pill-" + (tone[assessment.status] || "neutral");
-    badge.textContent = assessment.status.replaceAll("_", " ");
+    badge.className = "status-pill status-pill-" + (tone[status] || "neutral");
+    badge.textContent = status.replaceAll("_", " ");
     heading.append(" ", badge);
   }
-  const fields = document.createElement("dl");
-  fields.className = "result-summary report-device-overview";
-  const values = row?.display || {};
-  const stateLabel = assessment ? "AFI processing" : "Status";
-  for (const [label, value] of Object.entries({[stateLabel]: afi.reason || afi.status, ...values})) {
-    const field = document.createElement("div");
-    const title = document.createElement("dt");
-    const detail = document.createElement("dd");
-    title.textContent = label;
-    detail.textContent = value;
-    if (label.endsWith("Inventory warning") || label === "Identity warning") field.className = "afi-warning";
-    field.append(title, detail);
-    fields.append(field);
+  section.append(heading);
+
+  function grid(values) {
+    const fields = document.createElement("dl");
+    fields.className = "result-summary report-device-overview";
+    for (const [label, value] of Object.entries(values)) {
+      const field = document.createElement("div");
+      const title = document.createElement("dt");
+      const detail = document.createElement("dd");
+      title.textContent = label;
+      detail.textContent = value || "—";
+      if (label.endsWith("Inventory warning") || label === "Identity warning") field.className = "afi-warning";
+      field.append(title, detail);
+      fields.append(field);
+    }
+    return fields;
   }
-  section.append(heading, fields);
+
+  const identity = {"Hardware model": row.model, "Operating system": row.platform, "Installed version": row.installed};
+  const source = {"NX-OS": "cisco-software", "IOS-XE": "cisco-software",
+    "BIG-IP": "f5-bigip", "F5OS-A": "f5os-a"}[row.platform];
+  const observations = (data?.observations || []).filter(item => source && item.source === source);
+  const compatibility = ev?.compatibility ?? data?.installed_compatibility;
+  const latest = ev ? ev.latest_known : data?.release_inventory?.latest_known;
+  const rec = data?.recommendations || {};
+  if (compatibility || latest || ev?.latest_in_train || ev?.vendor_suggested?.length ||
+      ev?.recommended || rec.vendor?.version || rec.aricoma?.version) {
+    const prefix = {"NX-OS": /^NX-?OS-(?=\d)/i, "IOS-XE": /^IOS-?XE-(?=\d)/i}[row.platform];
+    const normalize = version => prefix && version ? version.replace(prefix, "") : version;
+    function recommended(kind, suggestions = []) {
+      const record = rec[kind];
+      const historical = record?.historical_only ? normalize(record.version) : null;
+      const versions = [...suggestions, record?.version,
+        ev?.recommendation_source === kind ? ev.recommended : null].map(normalize);
+      return [...new Set(versions.filter(version => version && version !== historical))].join(", ");
+    }
+    const times = observations.map(item => Date.parse(item.finished_at)).filter(Number.isFinite);
+    const iso = times.length ? new Date(Math.max(...times)).toISOString() : "";
+    section.append(grid({
+      ...identity,
+      "Latest in current train": ev?.latest_in_train,
+      "Latest known": latest,
+      "Vendor recommended": recommended("vendor", ev?.vendor_suggested || []),
+      "Aricoma recommended": recommended("aricoma"),
+      "Compatibility": compatibility === "UNKNOWN" ? "Unverified" :
+        compatibility === "CONFIRMED" ? "Confirmed" : compatibility,
+      "Last synchronized": iso && iso.slice(8, 10) + "." + iso.slice(5, 7) + "." + iso.slice(0, 4)
+        + " " + iso.slice(11, 16) + " UTC",
+    }));
+  } else {
+    const known = Object.entries(identity).filter(([, value]) => value);
+    if (known.length) section.append(grid(Object.fromEntries(known)));
+  }
+
+  const notes = [];
+  if (row.followup && selected && selected !== row.followup) notes.push("Recheck unsuccessful. Showing earlier results.");
+  if (ev?.reason === "stale_inventory" || observations.some(item => item.stale)) notes.push("Catalog data is stale.");
+  if (row.deployment === "Tenant" || row.display?.["Identity warning"] ||
+      /IDENTITY|PAIRING_UNVERIFIED/.test(row.reason)) notes.push("Chassis identity unverified.");
+  const coverage = data?.release_inventory?.coverage;
+  if (["BIG-IP", "F5OS-A"].includes(row.platform) && ["partial", "documented_subset"].includes(coverage)) {
+    notes.push("Partial hardware coverage.");
+  }
+  if ((data && row.platform === "BIG-IP") || coverage === "unverified_pairing" || ev?.reason === "unverified_pairing") {
+    notes.push("Published releases do not confirm host and tenant compatibility.");
+  }
+  if (status === "UPDATE_AVAILABLE") notes.push("Verify the upgrade path before updating.");
+  if (notes.length) {
+    const note = document.createElement("p");
+    note.className = "afi-notice";
+    note.textContent = notes.join(" ");
+    section.append(note);
+  }
+
+  const technical = document.createElement("details");
+  const title = document.createElement("summary");
+  title.textContent = "Technical details";
+  const stateLabel = ev ? "AFI processing" : "Status";
+  technical.append(title, grid({[stateLabel]: afi.reason || afi.status, ...row.display}));
+  section.append(technical);
   return section;
 }
 
