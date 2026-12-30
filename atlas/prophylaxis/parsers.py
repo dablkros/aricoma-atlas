@@ -6,6 +6,7 @@ import json
 import re
 
 from atlas.prophylaxis.errors import ParseFailedError
+from atlas.prophylaxis.inventory import cisco_chassis
 from atlas.prophylaxis.models import (
     CPUUtilizationValues,
     DeviceFactsValues,
@@ -2488,21 +2489,6 @@ def _duration_seconds(**parts: object) -> int:
     return total
 
 
-def _first_text(rows: object, key: str) -> str | None:
-    if not isinstance(rows, list):
-        return None
-    return next(
-        (
-            value.strip()
-            for row in rows
-            if isinstance(row, dict)
-            and isinstance((value := row.get(key)), str)
-            and value.strip()
-        ),
-        None,
-    )
-
-
 def parse_cisco_ios_device_facts(raw: RawCollectorResult) -> DeviceFactsValues:
     data = raw.data
     if isinstance(data, dict) and all(
@@ -2526,27 +2512,12 @@ def parse_cisco_ios_device_facts(raw: RawCollectorResult) -> DeviceFactsValues:
             command="show version",
             data=version_output,
         )
-        inventory_rows = parse_output(
-            platform="cisco_ios",
-            command="show inventory",
-            data=inventory_output,
-        )
     except Exception:
         raise ParseFailedError() from None
     if not version_rows or not isinstance(version_rows[0], dict):
         raise ParseFailedError()
     version = version_rows[0]
-    inventory_model = next(
-        (
-            row.get("pid")
-            for row in inventory_rows
-            if isinstance(row, dict)
-            and isinstance(row.get("pid"), str)
-            and row.get("pid").strip()
-        ),
-        None,
-    )
-    inventory_serial = _first_text(inventory_rows, "sn")
+    inventory_model, serial_number = cisco_chassis(inventory_output)
     hardware = version.get("hardware")
     version_model = (
         hardware[0]
@@ -2555,18 +2526,6 @@ def parse_cisco_ios_device_facts(raw: RawCollectorResult) -> DeviceFactsValues:
         and isinstance(hardware[0], str)
         else None
     )
-    version_serials = version.get("serial")
-    version_serial = (
-        version_serials[0]
-        if isinstance(version_serials, list)
-        and version_serials
-        and isinstance(version_serials[0], str)
-        and version_serials[0].strip()
-        else None
-    )
-    serial_number = inventory_serial or version_serial
-    if serial_number is None:
-        raise ParseFailedError()
     uptime_seconds = _duration_seconds(
         years=version.get("uptime_years"),
         weeks=version.get("uptime_weeks"),
@@ -2624,29 +2583,20 @@ def parse_cisco_cbs_device_facts(raw: RawCollectorResult) -> DeviceFactsValues:
     ):
         raise ParseFailedError()
 
-    model_match = re.search(
-        r"(?im)^\s*PID:\s*(?P<model>\S+)",
-        command_outputs["show_inventory"],
-    )
-    if model_match is None:
-        raise ParseFailedError()
-    serial_match = re.search(
-        r"(?im)^\s*PID:\s*\S+.*?\bSN:\s*(?P<serial>\S+)",
-        command_outputs["show_inventory"],
-    )
+    model, serial = cisco_chassis(command_outputs["show_inventory"])
     uptime_match = re.fullmatch(
         r"\s*(?P<days>\d+)\s*,\s*(?P<hours>\d+):"
         r"(?P<minutes>\d+):(?P<seconds>\d+)\s*",
         str(system_rows[0].get("up_time") or ""),
     )
-    if serial_match is None or uptime_match is None:
+    if model is None or uptime_match is None:
         raise ParseFailedError()
     return _device_facts(
         {
             "hostname": system_rows[0].get("hostname"),
-            "model": model_match.group("model"),
+            "model": model,
             "os_version": version_rows[0].get("sw_version"),
-            "serial_number": serial_match.group("serial"),
+            "serial_number": serial,
             "uptime_seconds": _duration_seconds(**uptime_match.groupdict()),
         }
     )
@@ -2696,26 +2646,13 @@ def _parse_cisco_ntc_device_facts(
             command="show version",
             data=version_output,
         )
-        inventory_rows = parse_output(
-            platform=ntc_platform,
-            command="show inventory",
-            data=inventory_output,
-        )
     except Exception:
         raise ParseFailedError() from None
     if not version_rows or not isinstance(version_rows[0], dict):
         raise ParseFailedError()
     version = version_rows[0]
-    model = _first_text(inventory_rows, "pid") or _first_mapping_text(
-        version,
-        "model",
-        "platform",
-        "hardware",
-    )
-    serial_number = _first_text(inventory_rows, "sn") or _first_mapping_text(
-        version,
-        "serial",
-    )
+    model, serial_number = cisco_chassis(inventory_output)
+    model = model or _first_mapping_text(version, "model", "platform", "hardware")
     uptime = _first_mapping_text(version, "uptime")
     if uptime is None:
         raise ParseFailedError()

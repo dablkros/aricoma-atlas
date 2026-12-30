@@ -5,6 +5,8 @@ import types
 import unittest
 from unittest.mock import patch
 
+from atlas.prophylaxis.checkpoint_raw import checkpoint_raw_commands
+
 
 MODULE_PATH = (
     Path(__file__).resolve().parents[1]
@@ -34,6 +36,10 @@ class ModuleExit(SystemExit):
     pass
 
 
+class ModuleFailure(SystemExit):
+    pass
+
+
 class FakeAnsibleModule:
     def __init__(self, params):
         self.params = params
@@ -45,7 +51,7 @@ class FakeAnsibleModule:
 
     def fail_json(self, **payload):
         self.result = payload
-        raise AssertionError(payload)
+        raise ModuleFailure(payload)
 
 
 class FakeChannel:
@@ -83,6 +89,110 @@ class FakeClient:
 
 
 class CheckPointTransportTests(unittest.TestCase):
+    def collect(self, profile, prompt, *, after_gclish=None, expert_password=None):
+        transport = load_transport_module()
+        specs = checkpoint_raw_commands(profile, "full_collection")
+        module = FakeAnsibleModule(dict(commands=specs, command_timeout=5,
+                                        expert_password=expert_password))
+        client = FakeClient()
+        channel = client.channel
+        channel.chunks = [prompt.encode()]
+
+        def send(value):
+            nonlocal prompt
+            channel.sent.append(value.strip())
+            if value == "gclish\n":
+                prompt = after_gclish
+            if value == "expert\n":
+                channel.chunks.append(b"Enter expert password:")
+                return
+            if expert_password and value.strip() == expert_password:
+                prompt = "[Expert@sms:0]#"
+                channel.chunks.append(prompt.encode())
+                return
+            channel.chunks.append(f"{value}sample\r\n{prompt}".encode())
+
+        channel.send = send
+        transport.AnsibleModule = lambda **kwargs: module
+        transport._connect = lambda params: client
+        with self.assertRaises(ModuleExit):
+            transport.main()
+        self.assertTrue(client.closed)
+        return channel.sent, module.result["commands"]
+
+    def test_local_member_scope_and_prompt_are_required_together(self):
+        profile = "checkpoint-security-group-member"
+        prompt = "[Local SGM] lab-fw-ch01-01:0>"
+        sent, records = self.collect(profile, prompt)
+        self.assertEqual(20, len(sent))
+        self.assertTrue(all(r["scope"] == "security_group_member" for r in records))
+        self.assertTrue(all(cmd.startswith("show ") for cmd in sent))
+        self.assertIn("show asset power-supply", sent)
+        self.assertIn("show smo image auto-clone state", sent)
+        for wrong in ("lab>", "[Global] lab-ch01-01:0>", "[Expert@lab:0]#"):
+            with self.assertRaisesRegex(ModuleFailure, "Local SGM"):
+                self.collect(profile, wrong)
+        for other in ("checkpoint-security-group", "checkpoint-orchestrator", "checkpoint-sms"):
+            with self.assertRaisesRegex(ModuleFailure, "Local SGM"):
+                self.collect(other, prompt)
+
+    def test_gaia_secrets_removed_before_ansible_result(self):
+        transport = load_transport_module()
+        config = ("show configuration\nset grub2-password-hash HASHVALUE\n"
+                  "set user lab password-hash HASHVALUE\nset expert-password-hash HASHVALUE\n"
+                  "add backup-scheduled lab scp ip 192.0.2.1 password PASSVALUE\n"
+                  "set password-controls password-hash SHA512\nlab>")
+        clean = transport._clean_output(config, "show configuration", "lab>")
+        self.assertEqual(4, clean.count("<redacted>"))
+        self.assertNotIn("HASHVALUE", clean)
+        self.assertNotIn("PASSVALUE", clean)
+        self.assertIn("password-hash SHA512", clean)
+
+    def test_global_shell_direct_and_from_expert(self):
+        for prompt in ("[Global] gw-ch01-01>", "[Expert@gw-ch01-01:0]#"):
+            sent, records = self.collect("checkpoint-security-group", prompt,
+                                         after_gclish="[Global] gw-ch01-01>")
+            self.assertEqual(int(prompt.endswith("#")), sent.count("gclish"))
+            self.assertIn("show asset power-supply", sent)
+            self.assertIn("show smo image auto-clone state", sent)
+            self.assertEqual(21, len(records))
+            self.assertTrue(all(r["stdout"] == "sample" for r in records))
+
+    def test_group_never_uses_local_clish_even_for_asg_stat(self):
+        for prompt in ("gw>", "[Expert@gw:0]#"):
+            sent, records = self.collect("checkpoint-security-group", prompt, after_gclish="gw>")
+            self.assertEqual(["gclish"] if prompt.endswith("#") else [], sent)
+            self.assertTrue(all(r["failed"] for r in records))
+
+    def test_sms_direct_expert_keeps_canonical_names(self):
+        sent, records = self.collect("checkpoint-sms", "[Expert@sms:0]#")
+        self.assertEqual(27, len(records))
+        for r in records:
+            command = r["command"]
+            self.assertIn(f'clish -c "{command}"' if r["shell"] == "gaia_clish" else command, sent)
+            self.assertEqual("sample", r["stdout"])
+        self.assertIn('clish -c "netstat -ni"', sent)
+        self.assertIn('clish -c "cpinfo -y all"', sent)
+        self.assertIn("ls -lah /var/log/hcp/last/ | grep hcp_report", sent)
+        self.assertIn("hcp --show-last-full", sent)
+
+    def test_sms_clish_then_expert(self):
+        sent, records = self.collect("checkpoint-sms", "sms>", expert_password="fixture-secret")
+        self.assertLess(sent.index("cpinfo -y all"), sent.index("expert"))
+        self.assertLess(sent.index("expert"), sent.index("df -h"))
+        self.assertNotIn("fixture-secret", str(records))
+        sent, records = self.collect("checkpoint-sms", "sms>")
+        self.assertNotIn("expert", sent)
+        self.assertTrue(all(r["failed"] == (r["shell"] == "expert") for r in records))
+
+    def test_orchestrator_once_only(self):
+        sent, records = self.collect("checkpoint-orchestrator", "mho>")
+        self.assertEqual(20, len(set(sent)))
+        self.assertEqual(len(sent), len(records))
+        self.assertEqual(1, sent.count("show smo image auto-clone state"))
+        self.assertIn("show virtual-system all", sent)
+        self.assertIn("show asset power-supply", sent)
+
     def test_two_clish_commands_share_one_ssh_shell_and_client_is_closed(self):
         transport = load_transport_module()
         fake_module = FakeAnsibleModule({

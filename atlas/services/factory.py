@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 
 from atlas.config import Settings
-from atlas.integrations.cisco_support import CiscoSupportClient
 from atlas.monitoring.service import MonitoringService
 from atlas.monitoring.secrets import MonitoringSecrets
 from atlas.openbao_client import OpenBaoClient
@@ -13,7 +12,7 @@ from atlas.prophylaxis.run_store import FileRunStore
 from atlas.prophylaxis.service import ProphylaxisService
 from atlas.prophylaxis.store import SQLiteResultStore
 from atlas.services.netbox import NetBoxService
-from atlas.services.cisco_support import CiscoSupportService
+from atlas.services.afi import AfiService
 from atlas.services.credential_onboarding import CredentialOnboardingService
 from atlas.services.openbao import OpenBaoService
 from atlas.services.oxidized import OxidizedService
@@ -44,7 +43,7 @@ class DependencyServices:
     zabbix_monitoring: ZabbixMonitoringService
     vpn: VPNRegistryService
     monitoring: MonitoringService = None
-    cisco_support: CiscoSupportService = None
+    afi: AfiService = None
     credentials: CredentialOnboardingService = None
     vpn_import: VPNProfileImportService = None
     vpn_test: VPNConnectivityTestService = None
@@ -114,13 +113,7 @@ def build_dependency_services(settings: Settings) -> DependencyServices:
     )
     inventory_store = FileInventoryStore(settings.oxidized_inventory_file)
     zabbix_monitoring = ZabbixMonitoringService(zabbix)
-    cisco_support = CiscoSupportService(
-        openbao,
-        CiscoSupportClient(
-            connect_timeout=settings.http_connect_timeout,
-            read_timeout=settings.http_read_timeout,
-        ),
-    )
+    afi = AfiService(settings, openbao)
     vpn_test = None
     vpn_session = None
     vpn_ansible_backend = None
@@ -144,8 +137,8 @@ def build_dependency_services(settings: Settings) -> DependencyServices:
             settings.ansible_job_timeout + 30,
         )
     return DependencyServices(
+        afi=afi,
         monitoring=monitoring,
-        cisco_support=cisco_support,
         credentials=CredentialOnboardingService(
             netbox,
             credential_writer,
@@ -198,7 +191,7 @@ def build_dependency_services(settings: Settings) -> DependencyServices:
             inventory_reconciliation_enabled=True,
             zabbix_monitoring=(zabbix_monitoring if settings.zabbix_enabled else None),
             oxidized=(oxidized if settings.oxidized_enabled else None),
-            cisco_support=cisco_support,
+            afi=afi if afi.enabled else None,
             vpn_registry=vpn_registry,
             vpn_session=vpn_session,
             vpn_backend=vpn_ansible_backend,

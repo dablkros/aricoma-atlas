@@ -63,8 +63,12 @@ ALLOWED_COMMANDS = {
     "show syslog dmesg", "df -h", "netstat -ni", "cpinfo -y all",
     "cpstat os -f multi_cpu", "cpwd_admin list", "cplic print",
     "api status", "cpstat mg", "dmesg", "tail -3000 /var/log/messages",
-    "asg stat",
+    "asg stat", "show smo image auto-clone state", "show asset power-supply",
+    "ls -lah /var/log/hcp/last/ | grep hcp_report", "hcp --show-last-full",
 }
+LOCAL_SGM_PROMPT = re.compile(r"\[Local SGM\]\s+[\w.-]+-ch\d+-\d+(?::\d+)?>")
+GLOBAL_PROMPT = re.compile(r"\[Global\]\s*[^>\r\n]+>")
+EXPERT_PROMPT = re.compile(r"\[Expert@[^\]\r\n]+\][^\r\n]*#")
 LEGACY_KEX_ALGORITHMS = (
     "diffie-hellman-group14-sha1",
     "diffie-hellman-group1-sha1",
@@ -118,6 +122,14 @@ def _receive_until_password_or_prompt(channel, timeout):
     raise TimeoutError("Gaia Expert prompt timeout")
 
 
+# Mask Gaia secrets before returning data to Ansible, including scheduled SCP backups.
+GAIA_SECRET = re.compile(
+    r"(?im)^((?:set|add)[ \t]+(?!password-controls\b)(?:[^\n]*?[ \t]+)?"
+    r"(?:[\w-]*password(?:-hash)?|community|secret|shared-secret|passphrase|"
+    r"auth-pass-phrase|privacy-pass-phrase|private-key|key))[ \t]+\S[^\n]*$"
+)
+
+
 def _clean_output(text, command, prompt):
     lines = text.replace("\r", "").splitlines()
     while lines and not lines[0].strip():
@@ -128,7 +140,7 @@ def _clean_output(text, command, prompt):
         lines.pop()
     if lines and lines[-1].strip() == prompt:
         lines.pop()
-    return "\n".join(lines).strip()
+    return GAIA_SECRET.sub(r"\1 <redacted>", "\n".join(lines).strip())
 
 
 def _append_algorithms(current, additions):
@@ -256,18 +268,34 @@ def main():
             channel,
             params["command_timeout"],
         )
-        if "Expert@" in prompt:
-            module.fail_json(msg="Gaia account must open in Clish, not Expert mode")
+        group = all(c["shell"] == "gaia_gclish" and c.get("scope") == "security_group"
+                    for c in commands)
+        sms = all(c.get("scope") == "sms" for c in commands)
+        member = all(c["shell"] == "gaia_clish" and c.get("scope") == "security_group_member"
+                     for c in commands)
+        if member != bool(LOCAL_SGM_PROMPT.fullmatch(prompt)) or (
+            prompt.startswith("[Local SGM]") and not member
+        ):
+            module.fail_json(msg="Local SGM prompt and collection profile do not match")
+        direct_expert = bool(EXPERT_PROMPT.fullmatch(prompt))
+        if group and direct_expert:
+            channel.send("gclish\n")
+            _, prompt = _receive_until_prompt(channel, params["command_timeout"])
+        if not group and (GLOBAL_PROMPT.fullmatch(prompt) or
+                          (prompt.endswith("#") and not (sms and direct_expert))):
+            module.fail_json(msg="Unexpected Gaia shell for collection profile")
         outputs = {}
         records = []
-        current_shell = "gaia_clish"
+        current_shell = "expert" if direct_expert and sms else "gaia_clish"
         for spec in commands:
             command = spec["command"]
             started = time.time()
-            if spec["shell"] == "gaia_gclish":
+            if spec["shell"] == "gaia_gclish" and not (
+                group and GLOBAL_PROMPT.fullmatch(prompt)
+            ):
                 records.append(_record(
                     spec, started=started,
-                    message="Gaia gClish execution is not supported without a verified entry method",
+                    message="Gaia gClish execution is not supported without a verified [Global] prompt",
                 ))
                 continue
             if spec["shell"] == "expert" and current_shell != "expert":
@@ -288,18 +316,21 @@ def main():
                     )
                 elif expert_prompt:
                     prompt = expert_prompt
-                if "#" not in prompt:
+                if not EXPERT_PROMPT.fullmatch(prompt):
                     records.append(_record(
                         spec, started=started, message="Expert authentication failed",
                     ))
-                    continue
+                    break
                 current_shell = "expert"
-            channel.send(command + "\n")
+            wire_command = command
+            if current_shell == "expert" and spec["shell"] == "gaia_clish":
+                wire_command = f'clish -c "{command}"'
+            channel.send(wire_command + "\n")
             try:
                 output, returned_prompt = _receive_until_prompt(
                     channel, spec["timeout_seconds"], expected_prompt=prompt,
                 )
-                clean = _clean_output(output, command, returned_prompt)
+                clean = _clean_output(output, wire_command, returned_prompt)
                 outputs[command] = clean
                 records.append(_record(spec, started=started, output=clean))
             except TimeoutError:

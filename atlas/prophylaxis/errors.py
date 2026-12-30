@@ -71,6 +71,10 @@ class AnsibleExecutionError(ProphylaxisExecutionError):
     code = "ansible_execution_failed"
 
 
+class NxosResultStorageError(AnsibleExecutionError):
+    code = "nxos_result_storage_failed"
+
+
 class AnsibleContentError(ProphylaxisExecutionError):
     code = "ansible_content_error"
 
@@ -131,6 +135,7 @@ __all__ = [
     "AmbiguousServicePortError",
     "AnsibleContentError",
     "AnsibleExecutionError",
+    "NxosResultStorageError",
     "AuthenticationFailedError",
     "DeviceAmbiguousError",
     "DeviceInactiveError",

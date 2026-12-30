@@ -3,6 +3,15 @@
   ansible.builtin.set_fact:
     atlas_raw_command_results: []
 
+- name: Disable paging for the current NX-OS full collection SSH session
+  when: atlas_nxos_base | default(false)
+  ansible.netcommon.cli_command:
+    command: terminal length 0
+  changed_when: false
+  failed_when: false
+  ignore_unreachable: true
+  no_log: true
+
 - name: Execute each allow-listed Cisco raw command
   ansible.builtin.include_tasks: ../common/run_cisco_raw_command.yml
   loop: "{{ atlas_cisco_raw_commands }}"
@@ -10,7 +19,33 @@
     loop_var: atlas_raw_command
     label: "{{ atlas_raw_command }}"
 
+- name: Save NX-OS output on the controller outside Runner events
+  when: atlas_nxos_base | default(false)
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    # The delegated localhost does not inherit atlas_target's inventory.
+    # Container UIDs may have no writable home or passwd entry.
+    ansible_remote_tmp: "{{ lookup('ansible.builtin.env', 'ANSIBLE_LOCAL_TEMP') }}"
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    ansible_become: false
+  ansible.builtin.copy:
+    content: "{{ {'commands': atlas_raw_command_results} | to_json }}"
+    dest: "{{ atlas_raw_result_path }}"
+    mode: "0600"
+  changed_when: false
+  no_log: true
+
+- name: Return only protected result metadata for NX-OS
+  when: atlas_nxos_base | default(false)
+  ansible.builtin.set_fact:
+    atlas_transport_result:
+      data:
+        result_file_written: true
+
 - name: Prepare Cisco raw outputs for Atlas validation
+  when: not (atlas_nxos_base | default(false))
   ansible.builtin.set_fact:
     atlas_transport_result:
       data:

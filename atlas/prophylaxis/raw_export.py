@@ -2,6 +2,9 @@
 
 from datetime import datetime, timezone
 
+from atlas.prophylaxis.nxos_logs import nxos_commands
+from atlas.prophylaxis.weekly_severity import NXOS_FILTER, NXOS_LEGACY_FILTER, NXOS_POLICY
+from atlas.prophylaxis.f5_logs import planned_logs
 from atlas.prophylaxis.platforms import ANSIBLE_PLATFORMS, FORTIOS_SSH_PROFILE
 from automation.library.atlas_f5_tmsh import PACKS, PLATFORM
 
@@ -23,17 +26,48 @@ def _metadata(device):
     profile = ANSIBLE_PLATFORMS.get(platform)
     kind = {"checkpoint-gaia": "firewall", "cisco-asa": "firewall", "cisco-nxos": "SW"}
     driver = (profile.ansible_network_os or profile.module_family) if profile else "unknown"
+    if platform == "checkpoint-gaia":
+        kind[platform] = {
+            "checkpoint-sms": "security-management",
+            "checkpoint-orchestrator": "maestro-orchestrator",
+            "checkpoint-security-group-member": "security-group-member",
+            "checkpoint-security-group": "security-group",
+        }.get(device.get("collection_profile"), "firewall")
     return kind.get(platform, "unknown"), platform, driver
 
 
-def _device(report):
+def export_device(report):
     device = report["device"]
     kind, platform, driver = _metadata(device)
     results = list(report["outputs"].values()) + list(report["ignored_commands"])
-    if platform == PLATFORM:
+    nxos = platform == "cisco-nxos" and bool(report.get("nxos_window"))
+    if nxos:
+        driver = "nxos"
+        by_command = {item["command"]: item for item in results}
+        window = report["nxos_window"]
+        commands = nxos_commands(window.get("range"), plan=True)
+        if window.get("severity_filter") and window["severity_filter"] != NXOS_POLICY:
+            commands = tuple(cmd.replace(NXOS_FILTER, NXOS_LEGACY_FILTER) for cmd in commands)
+        if not window.get("severity_filter"):
+            # Preserve the command and position for runs predating the device filter.
+            commands = tuple(cmd.removesuffix(NXOS_FILTER) for cmd in commands)
+        if not window.get("pack_version"):
+            # Version 1.0 did not store its plan on connection failure.
+            commands = commands[:12] + commands[-2:]
+        if by_command:
+            results = [by_command.pop(cmd) for cmd in commands if cmd in by_command]
+            results.extend(by_command.values())
+        else:
+            results = [{"command": cmd} for cmd in commands]
+    elif platform == PLATFORM:
         # Keep the original F5 order and account for unexecuted commands.
         by_command = {item["command"]: item for item in results}
         commands = PACKS[report["mode"]]
+        if not report.get("f5_window") and report["mode"] == "full_collection":
+            # Before weekly collection, failed runs only planned the original 11 commands.
+            commands = commands[:10] + commands[-1:]
+        if report.get("f5_window"):
+            commands += planned_logs(report["f5_window"])
         if by_command:
             # Historical runs may have used a different command pack.
             results = [by_command.pop(cmd) for cmd in commands if cmd in by_command]
@@ -50,7 +84,13 @@ def _device(report):
         incomplete = item.get("truncated", False) or reason in {
             "output_limit_exceeded", "interactive_pagination", "incomplete_output",
         }
-        attempted = "started_at" in item and reason != "not_executed"
+        if status == "truncated" and (platform == PLATFORM or nxos):
+            reason = "output_limit_exceeded"
+        attempted = "started_at" in item and reason not in {
+            "not_executed", "missing_device_timezone", "invalid_device_timezone", "ambiguous_log_range",
+        } and not (command.startswith("show sys log ") and (report.get("f5_window") or {}).get("error"))
+        if nxos and command.startswith("show logging ") and report["nxos_window"].get("error"):
+            attempted = False
         output.append({
             "command": command,
             "status": status,
@@ -84,7 +124,7 @@ def _device(report):
 
 
 def site_export(site, *, f5_only=False):
-    devices = [_device(report) for report in site["devices"]
+    devices = [export_device(report) for report in site["devices"]
                if not f5_only or report["device"].get("platform") == PLATFORM]
     if f5_only and not devices:
         return None

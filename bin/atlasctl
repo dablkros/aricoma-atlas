@@ -37,7 +37,7 @@ Usage:
   sudo atlasctl zabbix sync
   sudo atlasctl zabbix credentials
   sudo atlasctl zabbix logs [docker compose logs options]
-  sudo atlasctl integrations cisco test
+  sudo atlasctl integrations afi set|clear read|discovery
   sudo atlasctl vpn checkpoint-status
   sudo atlasctl vpn import checkpoint
   sudo atlasctl vpn assign CONNECTION_ID
@@ -80,7 +80,7 @@ Commands:
   zabbix sync           Reconcile NetBox desired state into Zabbix.
   zabbix credentials    Show the HTTPS URL and administrator login.
   zabbix logs           Show Zabbix server, web, and database logs.
-  integrations cisco    Test Cisco OAuth and Support API entitlements.
+  integrations afi      Set or clear an AFI client token in OpenBao.
   vpn                    Inspect VPN connections and worker logs.
   inventory             Manage tenants, sites, Device Types and device imports.
   prophylaxis logs      Show safe prophylaxis and Ansible diagnostic events.
@@ -577,13 +577,9 @@ main() {
         integrations)
             shift
             case "${1:-}" in
-                cisco)
+                afi)
                     shift
-                    [[ "${1:-}" == "test" && $# -eq 1 ]] || \
-                        die "integrations cisco requires the test command"
-                    cd "$ATLAS_ROOT"
-                    exec "$PYTHON" \
-                        "${ATLAS_ROOT}/scripts/cisco_support_cli.py"
+                    run_python_as_atlas "${ATLAS_ROOT}/scripts/afi_cli.py" "$@"
                     ;;
                 *)
                     usage
