@@ -43,7 +43,8 @@ def _parse_textfsm(definition: ResolvedCheckPointCommand, text: str) -> list[dic
         parser = textfsm.TextFSM(handle)
         records = parser.ParseText(text)
     headers = [str(header).casefold() for header in parser.header]
-    return [dict(zip(headers, record)) for record in records]
+    return [{key: value for key, value in zip(headers, record)
+             if key in definition.parser.output_fields} for record in records]
 
 
 def parse_checkpoint_uptime(text: str) -> list[dict[str, Any]]:
@@ -63,37 +64,18 @@ def parse_checkpoint_uptime(text: str) -> list[dict[str, Any]]:
 
 
 def _label(text: str, label: str) -> str | None:
-    match = re.search(rf"(?im)^\s*{re.escape(label)}\s*:\s*(.+?)\s*$", text)
+    match = re.search(rf"(?im)^[ \t]*{re.escape(label)}[ \t]*:[ \t]*([^\r\n]+)$", text)
     return match.group(1).strip() if match else None
 
 
-def _number(value: str | None, cast=float):
-    if value is None:
-        return None
-    match = re.search(r"-?\d+(?:\.\d+)?", value.replace(",", "."))
-    return cast(float(match.group())) if match else None
-
-
 def parse_checkpoint_asset_all(text: str) -> list[dict[str, Any]]:
-    slots = []
-    for _slot, value in re.findall(
-        r"(?im)^\s*Memory Slot\s+(\d+)\s+Size\s*:\s*(\d+)\s*MB\s*$", text,
-    ):
-        slots.append(int(value))
-    row = {
+    identity = {
         "hardware_platform": _label(text, "Platform"),
         "model": _label(text, "Model"),
         "serial_number": _label(text, "Serial Number"),
-        "cpu_model": _label(text, "CPU Model"),
-        "cpu_frequency_mhz": _number(_label(text, "CPU Frequency")),
-        "cpu_cores": _number(_label(text, "Number of Cores"), int),
-        "cpu_hyperthreading": _label(text, "CPU Hyperthreading"),
-        "disk_model": _label(text, "Disk Model"),
-        "disk_capacity_gb": _number(_label(text, "Disk Capacity")),
-        "memory_total_mb": _number(_label(text, "Total Memory"), int),
-        "memory_slots_mb": slots,
     }
-    return [{key: value for key, value in row.items() if value is not None}]
+    row = {key: value for key, value in identity.items() if value}
+    return [row] if row else []
 
 
 CUSTOM_PARSERS = {
@@ -110,8 +92,6 @@ def _normalize(definition: ResolvedCheckPointCommand, rows: list[dict[str, Any]]
             "os_name": "Check Point Gaia",
             "os_version": first.get("version") or None,
             "os_build": int(first["build"]) if str(first.get("build", "")).isdigit() else first.get("build") or None,
-            "kernel_version": first.get("kernel") or None,
-            "os_edition": first.get("architecture") or None,
         }
     if definition.id == "checkpoint_asset":
         return {"category": definition.category, **rows[0]}
@@ -128,7 +108,9 @@ def parse_checkpoint_command_output(
         "shell_context": shell,
         "execution_scope": definition.scope if definition else None,
     }
-    if result.status not in {"success", "truncated"} or not result.stdout:
+    if definition:
+        shell_fields.update(command_id=definition.id, category=definition.category)
+    if result.status != "success" or not result.stdout:
         return result.model_copy(update={**shell_fields, "parsing_status": "skipped"})
     if definition is None:
         return result.model_copy(update={

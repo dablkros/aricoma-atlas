@@ -66,6 +66,7 @@ ALLOWED_COMMANDS = {
     "asg stat", "show smo image auto-clone state", "show asset power-supply",
     "ls -lah /var/log/hcp/last/ | grep hcp_report", "hcp --show-last-full",
 }
+LOCAL_SGM_PROMPT = re.compile(r"\[Local SGM\]\s+[\w.-]+-ch\d+-\d+(?::\d+)?>")
 GLOBAL_PROMPT = re.compile(r"\[Global\]\s*[^>\r\n]+>")
 EXPERT_PROMPT = re.compile(r"\[Expert@[^\]\r\n]+\][^\r\n]*#")
 LEGACY_KEX_ALGORITHMS = (
@@ -121,6 +122,14 @@ def _receive_until_password_or_prompt(channel, timeout):
     raise TimeoutError("Gaia Expert prompt timeout")
 
 
+# Mask Gaia secrets before returning data to Ansible, including scheduled SCP backups.
+GAIA_SECRET = re.compile(
+    r"(?im)^((?:set|add)[ \t]+(?!password-controls\b)(?:[^\n]*?[ \t]+)?"
+    r"(?:[\w-]*password(?:-hash)?|community|secret|shared-secret|passphrase|"
+    r"auth-pass-phrase|privacy-pass-phrase|private-key|key))[ \t]+\S[^\n]*$"
+)
+
+
 def _clean_output(text, command, prompt):
     lines = text.replace("\r", "").splitlines()
     while lines and not lines[0].strip():
@@ -131,7 +140,7 @@ def _clean_output(text, command, prompt):
         lines.pop()
     if lines and lines[-1].strip() == prompt:
         lines.pop()
-    return "\n".join(lines).strip()
+    return GAIA_SECRET.sub(r"\1 <redacted>", "\n".join(lines).strip())
 
 
 def _append_algorithms(current, additions):
@@ -262,6 +271,12 @@ def main():
         group = all(c["shell"] == "gaia_gclish" and c.get("scope") == "security_group"
                     for c in commands)
         sms = all(c.get("scope") == "sms" for c in commands)
+        member = all(c["shell"] == "gaia_clish" and c.get("scope") == "security_group_member"
+                     for c in commands)
+        if member != bool(LOCAL_SGM_PROMPT.fullmatch(prompt)) or (
+            prompt.startswith("[Local SGM]") and not member
+        ):
+            module.fail_json(msg="Local SGM prompt and collection profile do not match")
         direct_expert = bool(EXPERT_PROMPT.fullmatch(prompt))
         if group and direct_expert:
             channel.send("gclish\n")

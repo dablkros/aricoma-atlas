@@ -871,7 +871,7 @@ class DeviceFactsRunService:
                         "command": command,
                         "started_at": utc_now().isoformat(),
                         "finished_at": utc_now().isoformat(),
-                        "message": "not_executed" if f5 or nxos else "collector did not return a command result",
+                        "message": "not_executed" if f5 or nxos or checkpoint else "collector did not return a command result",
                         "failed": True,
                     }
                 if nxos and nxos_specs[index].category == "logs" and window.get("error"):
@@ -955,7 +955,7 @@ class DeviceFactsRunService:
             ]
             real_failures = counts["permission_denied"] + counts["timeout"] + counts["error"]
             successful = counts["success"] + counts["truncated"]
-            if f5 or nxos:
+            if f5 or nxos or checkpoint:
                 successful = counts["success"]
                 real_failures = len(command_results) - successful
             finished_at = utc_now()
@@ -966,10 +966,10 @@ class DeviceFactsRunService:
                     "status": "connected",
                 },
                 "collection": {
-                    "status": ("failed" if (f5 or nxos) and not successful else
+                    "status": ("failed" if (f5 or nxos or checkpoint) and not successful else
                                "completed_with_errors" if real_failures else "completed"),
                     "total_commands": len(command_results),
-                    "attempted": len(raw_commands) if f5 or nxos else len(command_results),
+                    "attempted": len(raw_commands) if f5 or nxos or checkpoint else len(command_results),
                     "successful": successful,
                     "unsupported": counts["unsupported"],
                     "empty": counts["empty"],
@@ -985,7 +985,7 @@ class DeviceFactsRunService:
                 "finished_at": finished_at.isoformat(),
             })
             self._append_raw_device_report(report)
-            if (f5 or nxos) and not successful:
+            if (f5 or nxos or checkpoint) and not successful:
                 return (self._check_error(
                     device_id, name, management_ip, platform, mode, "failed", "all_commands_failed",
                 ),)
@@ -1036,9 +1036,9 @@ class DeviceFactsRunService:
                 values=values,
             )
             additional_results: list[ProphylaxisCheckResult] = []
-            # A global asset response can contain just one responding member.
+            # Neither a global response nor a Local SGM session proves the target chassis.
             if (self.inventory_reconciliation_enabled and successful
-                    and collection_profile != "checkpoint-security-group"):
+                    and collection_profile not in {"checkpoint-security-group", "checkpoint-security-group-member"}):
                 try:
                     additional_results.extend(self._reconcile_inventory(
                         device_id, name, management_ip, platform, raw_identity(report), source=device,

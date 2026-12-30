@@ -78,10 +78,10 @@ class OverviewTests(TestCase):
         stored = report("checkpoint-gaia", **{
             "show version all": result("Product version Check Point Gaia R81.20\nOS build 634"),
             "show uptime": result(normalized_data={"uptime_seconds": 0}),
-            "show asset all": result(normalized_data={"serial_number": "CP123"}),
+            "show asset all": result(normalized_data={"serial_number": "CP123", "model": "Smart-1 600-M"}),
         })
         self.assertEqual(overview(stored)[0], {"os_version": "R81.20", "os_build": "634",
-                                               "serial_number": "CP123", "uptime_seconds": 0})
+                                               "model": "Smart-1 600-M", "serial_number": "CP123", "uptime_seconds": 0})
 
     def test_incomplete_or_unrelated_output_is_ignored(self):
         stored = report("f5-big-ip-tmos", **{

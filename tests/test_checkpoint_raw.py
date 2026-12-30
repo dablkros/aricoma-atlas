@@ -104,11 +104,57 @@ class CheckPointRawTests(unittest.TestCase):
             item["shell"] == "gaia_gclish"
             for item in group if item["command"] != "asg stat"
         ))
-        self.assertEqual(
-            (), checkpoint_raw_commands(
-                "checkpoint-security-group-member", "full_collection",
-            ),
-        )
+        member = checkpoint_raw_commands("checkpoint-security-group-member", "full_collection")
+        self.assertTrue(member)
+        self.assertTrue(all(x["shell"] == "gaia_clish" for x in member))
+        self.assertNotIn("asg stat", {x["command"] for x in member})
+
+    def test_export_roles_and_unattempted_commands(self):
+        from atlas.prophylaxis.raw_export import export_device
+        record = dict(self.record("show hostname", ""), message="not_executed", failed=True)
+        result = classify_command_record(record, platform="checkpoint-gaia", max_output_bytes=4096)
+        for profile, role in (("sms", "security-management"), ("orchestrator", "maestro-orchestrator"),
+                              ("security-group-member", "security-group-member"),
+                              ("security-group", "security-group"), ("gateway", "firewall")):
+            exported = export_device({
+                "device": {"platform": "checkpoint-gaia", "hostname": "lab", "management_ip": "192.0.2.1",
+                           "collection_profile": "checkpoint-" + profile},
+                "outputs": {}, "ignored_commands": [result.model_dump(mode="json")], "connection": {},
+            })
+            self.assertEqual(role, exported["device_type"])
+            item = exported["collection_output"][0]
+            self.assertEqual("not_executed", item["error"])
+            self.assertIsNone(item["timestamp_start"])
+
+    def test_gaia_diagnostics_and_incomplete_config(self):
+        denied = "I/O error : Permission denied\nEXPERT0019  Invalid command usage."
+        syntax = "sh: -c: line 0: syntax error near unexpected token"
+        for cmd, output, status in (
+            ("show syslog dmesg", denied, "permission_denied"),
+            ("show configuration", "set hostname lab\n" + denied, "truncated"),
+            ("show asset all", syntax, "error"),
+            ("show clock", "Sun Oct 4 21:49:48 2026 CEST\n" + syntax, "error"),
+        ):
+            result = classify_command_record(self.record(cmd, output),
+                                              platform="checkpoint-gaia", max_output_bytes=4096)
+            self.assertEqual(status, result.status)
+            if status == "truncated":
+                self.assertIn("set hostname lab", result.stdout)
+
+    def test_diagnostics_stay_raw_in_every_profile(self):
+        from atlas.prophylaxis.checkpoint_registry import CHECKPOINT_PROFILES
+        for profile in CHECKPOINT_PROFILES:
+            for spec in checkpoint_raw_commands(profile, "full_collection"):
+                cmd = spec["command"]
+                if cmd in {"show version all", "show uptime", "show asset all"}:
+                    continue
+                raw = classify_command_record(self.record(cmd, "sample output"),
+                                              platform="checkpoint-gaia", max_output_bytes=4096)
+                result = parse_checkpoint_command_output(raw, profile=profile, shell=spec["shell"])
+                self.assertEqual("no_parser", result.parsing_status, cmd)
+                self.assertEqual("sample output", result.stdout)
+                self.assertIsNone(result.structured_data)
+                self.assertIsNone(result.normalized_data)
 
     def test_checkpoint_raw_mode_uses_existing_collection_selection(self):
         identity = {
@@ -134,9 +180,8 @@ class CheckPointRawTests(unittest.TestCase):
         )
         self.assertEqual("MSN2410", rows[0]["hardware_platform"])
         self.assertEqual("Maestro Orchestrator 140", rows[0]["model"])
-        self.assertEqual(2, rows[0]["cpu_cores"])
-        self.assertEqual(16384, rows[0]["memory_total_mb"])
-        self.assertEqual(120, rows[0]["disk_capacity_gb"])
+        self.assertEqual({"model", "hardware_platform", "serial_number"}, set(rows[0]))
+        self.assertEqual([], parse_checkpoint_asset_all("Serial Number:\nCPU Model: lab"))
 
     def test_real_version_fixture_uses_exact_ntc_template_and_keeps_raw(self):
         raw_text = (FIXTURES / "mho140_show_version_all.raw").read_text()
@@ -152,6 +197,7 @@ class CheckPointRawTests(unittest.TestCase):
         self.assertEqual(
             "checkpoint_gaia_show_version_all.textfsm", parsed.parser_template,
         )
+        self.assertEqual({"version", "build"}, set(parsed.structured_data[0]))
         self.assertEqual("R81.20", parsed.normalized_data["os_version"])
         self.assertEqual(634, parsed.normalized_data["os_build"])
         self.assertEqual(raw.stdout, parsed.stdout)

@@ -157,11 +157,6 @@ class CheckPointCommandRegistry:
     def resolve(self, profile: str, mode: str) -> tuple[ResolvedCheckPointCommand, ...]:
         if profile not in CHECKPOINT_PROFILES:
             return ()
-        # Member-level SSH is a future opt-in diagnostic. Current collection
-        # must use the Security Group management context and must not fan out
-        # to physical members automatically.
-        if profile == "checkpoint-security-group-member":
-            return ()
         scope = PROFILE_SCOPE[profile]
         shell_overrides = PROFILE_SHELL_OVERRIDES.get(profile, {})
         resolved = [

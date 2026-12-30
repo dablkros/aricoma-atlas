@@ -79,6 +79,9 @@ def _identity_fields(platform, command, item):
             facts["os_build"] = _value(normalized.get("os_build"), fields.get("build"),
                                        _match(text, r"^OS build[ \t]+(\d+)"))
         elif command == "show asset all":
+            facts["model"] = _value(normalized.get("model"), fields.get("model"),
+                                    _match(text, r"^[ \t]*Model[ \t]*:[ \t]*([^\r\n]+)"),
+                                    normalized.get("hardware_platform"), fields.get("hardware_platform"))
             facts["serial_number"] = _value(normalized.get("serial_number"), fields.get("serial_number"),
                                              _match(text, r"^[ \t]*Serial Number[ \t]*:[ \t]*([\w.-]+)"))
         elif command == "show uptime":

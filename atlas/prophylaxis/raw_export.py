@@ -26,6 +26,13 @@ def _metadata(device):
     profile = ANSIBLE_PLATFORMS.get(platform)
     kind = {"checkpoint-gaia": "firewall", "cisco-asa": "firewall", "cisco-nxos": "SW"}
     driver = (profile.ansible_network_os or profile.module_family) if profile else "unknown"
+    if platform == "checkpoint-gaia":
+        kind[platform] = {
+            "checkpoint-sms": "security-management",
+            "checkpoint-orchestrator": "maestro-orchestrator",
+            "checkpoint-security-group-member": "security-group-member",
+            "checkpoint-security-group": "security-group",
+        }.get(device.get("collection_profile"), "firewall")
     return kind.get(platform, "unknown"), platform, driver
 
 

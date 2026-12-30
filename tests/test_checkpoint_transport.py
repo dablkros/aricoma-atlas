@@ -36,6 +36,10 @@ class ModuleExit(SystemExit):
     pass
 
 
+class ModuleFailure(SystemExit):
+    pass
+
+
 class FakeAnsibleModule:
     def __init__(self, params):
         self.params = params
@@ -47,7 +51,7 @@ class FakeAnsibleModule:
 
     def fail_json(self, **payload):
         self.result = payload
-        raise AssertionError(payload)
+        raise ModuleFailure(payload)
 
 
 class FakeChannel:
@@ -116,6 +120,34 @@ class CheckPointTransportTests(unittest.TestCase):
         self.assertTrue(client.closed)
         return channel.sent, module.result["commands"]
 
+    def test_local_member_scope_and_prompt_are_required_together(self):
+        profile = "checkpoint-security-group-member"
+        prompt = "[Local SGM] lab-fw-ch01-01:0>"
+        sent, records = self.collect(profile, prompt)
+        self.assertEqual(20, len(sent))
+        self.assertTrue(all(r["scope"] == "security_group_member" for r in records))
+        self.assertTrue(all(cmd.startswith("show ") for cmd in sent))
+        self.assertIn("show asset power-supply", sent)
+        self.assertIn("show smo image auto-clone state", sent)
+        for wrong in ("lab>", "[Global] lab-ch01-01:0>", "[Expert@lab:0]#"):
+            with self.assertRaisesRegex(ModuleFailure, "Local SGM"):
+                self.collect(profile, wrong)
+        for other in ("checkpoint-security-group", "checkpoint-orchestrator", "checkpoint-sms"):
+            with self.assertRaisesRegex(ModuleFailure, "Local SGM"):
+                self.collect(other, prompt)
+
+    def test_gaia_secrets_removed_before_ansible_result(self):
+        transport = load_transport_module()
+        config = ("show configuration\nset grub2-password-hash HASHVALUE\n"
+                  "set user lab password-hash HASHVALUE\nset expert-password-hash HASHVALUE\n"
+                  "add backup-scheduled lab scp ip 192.0.2.1 password PASSVALUE\n"
+                  "set password-controls password-hash SHA512\nlab>")
+        clean = transport._clean_output(config, "show configuration", "lab>")
+        self.assertEqual(4, clean.count("<redacted>"))
+        self.assertNotIn("HASHVALUE", clean)
+        self.assertNotIn("PASSVALUE", clean)
+        self.assertIn("password-hash SHA512", clean)
+
     def test_global_shell_direct_and_from_expert(self):
         for prompt in ("[Global] gw-ch01-01>", "[Expert@gw-ch01-01:0]#"):
             sent, records = self.collect("checkpoint-security-group", prompt,
@@ -155,11 +187,11 @@ class CheckPointTransportTests(unittest.TestCase):
 
     def test_orchestrator_once_only(self):
         sent, records = self.collect("checkpoint-orchestrator", "mho>")
-        self.assertEqual(19, len(set(sent)))
+        self.assertEqual(20, len(set(sent)))
         self.assertEqual(len(sent), len(records))
         self.assertEqual(1, sent.count("show smo image auto-clone state"))
         self.assertIn("show virtual-system all", sent)
-        self.assertNotIn("show asset power-supply", sent)
+        self.assertIn("show asset power-supply", sent)
 
     def test_two_clish_commands_share_one_ssh_shell_and_client_is_closed(self):
         transport = load_transport_module()

@@ -298,8 +298,16 @@ def classify_command_record(
     common = dict(command=command, duration_ms=duration_ms,
                   started_at=started, finished_at=finished)
     if platform == "checkpoint-gaia":
+        if message == "not_executed":
+            return CiscoRawCommandResult(**common, status="error", reason_code=message)
         # Historical diagnostics inside HCP, configuration and logs are data.
         first = stdout.lstrip().partition("\n")[0]
+        if re.match(r"(?i)^I/O error\s*:\s*Permission denied", first):
+            return CiscoRawCommandResult(**common, status="permission_denied", reason_code="permission_denied")
+        if command in {"show asset all", "show clock"} and re.search(
+            r"(?im)^sh: -c: line \d+: syntax error", stdout
+        ):
+            return CiscoRawCommandResult(**common, status="error", reason_code="gaia_shell_error")
         if re.match(r"(?i)^(?:CLISH\w+\s|(?:-?bash: )?\S+: command not found)", first):
             if _PERMISSION.search(first):
                 return CiscoRawCommandResult(**common, status="permission_denied", reason_code="permission_denied")
@@ -393,6 +401,12 @@ def classify_command_record(
         cleaned, counts, clipped = filter_weekly(cleaned, nxos=True, limit=max_output_bytes)
         return CiscoRawCommandResult(**common, status="truncated" if clipped else "success",
                                      stdout=cleaned, truncated=clipped, severity_counts=counts)
+    if platform == "checkpoint-gaia" and command == "show configuration" and re.search(
+        r"(?im)^I/O error\s*:\s*Permission denied", cleaned
+    ):
+        # Keep available configuration, including diagnostics, as incomplete output.
+        clipped = cleaned.encode("utf-8")[:max_output_bytes].decode("utf-8", errors="ignore")
+        return CiscoRawCommandResult(**common, status="truncated", stdout=clipped, truncated=True)
     encoded = cleaned.encode("utf-8")
     if len(encoded) > max_output_bytes:
         clipped = encoded[:max_output_bytes].decode("utf-8", errors="ignore")
